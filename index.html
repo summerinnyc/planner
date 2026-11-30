@@ -551,6 +551,8 @@ textarea.gl-note:focus{border-color:var(--ink)}
 .lt-move .lt-row{flex-wrap:wrap}
 .rc-more{border:0;background:transparent;color:var(--muted);font-size:12.5px;padding:6px 0 0;text-align:left;cursor:pointer}
 .rc-item .lt-tag{justify-self:end}
+.daystart{display:inline-flex;gap:4px;align-items:center}
+.daystart select{border:0;background:transparent;color:inherit;font:inherit;text-decoration:underline;padding:0;cursor:pointer}
 .rt-form{display:flex;flex-direction:column;gap:12px}
 .rt-form label.blk2{display:flex;flex-direction:column;gap:4px;font-size:12.5px;color:var(--muted)}
 .rt-form input[type="text"]{border:0;border-bottom:1.5px solid var(--line);background:transparent;padding:6px 2px;font-size:15px;color:var(--ink);outline:none}
@@ -906,6 +908,7 @@ label.linkbtn input{position:absolute;width:1px;height:1px;opacity:0;pointer-eve
     </div>
     <div class="rail-foot">
       <span class="acct" id="acctEmail"></span>
+      <label class="linkbtn daystart">하루 끝 <select id="dayStartSel" aria-label="하루가 끝나는 시간"><option value="0">00:00</option><option value="3">03:00</option><option value="4">04:00</option><option value="5">05:00</option><option value="6">06:00</option></select></label>
       <button type="button" class="linkbtn" id="backupBtn">백업 받기</button>
       <label class="linkbtn">백업 가져오기<input type="file" id="importFile" accept=".json,application/json"></label>
       <button type="button" class="linkbtn" id="logoutBtn" hidden>로그아웃</button>
@@ -1079,23 +1082,25 @@ label.linkbtn input{position:absolute;width:1px;height:1px;opacity:0;pointer-eve
     let m = v.match(/^(\d{1,2})(?:[:.]?(\d{2}))?$/);
     if (m) {
       const h = Number(m[1]), mi = m[2] != null ? Number(m[2]) : 0;
-      return h < 24 && mi < 60 ? pad(h) + ":" + pad(mi) : null;
+      return h <= 24 + Math.max(dayStartH() - 1, 0) && mi < 60 ? pad(h % 24) + ":" + pad(mi) : null;
     }
     const p = parseTime(v);
     return p && p.title === v.trim() ? null : (p ? p.time : null);
   }
   // "18:00 수업", "오후 6시 수업", "6시 반 회의", "수업 9:30" -> {time, title}
-  const TIME_RE = /(^|\s)(오전|오후|아침|저녁|밤)?\s*(\d{1,2})(?::([0-5]\d)|시(?:\s*([0-5]?\d)\s*분|\s*(반))?)(?:에|부터|까지)?(?=\s|$)/;
+  const TIME_RE = /(^|\s)(오전|오후|아침|저녁|밤|새벽)?\s*(\d{1,2})(?::([0-5]\d)|시(?:\s*([0-5]?\d)\s*분|\s*(반))?)(?:에|부터|까지)?(?=\s|$)/;
   function parseTime(text){
     const m = TIME_RE.exec(text);
     if (!m) return null;
     let h = Number(m[3]);
     const min = m[4] != null ? Number(m[4]) : m[5] != null ? Number(m[5]) : m[6] ? 30 : 0;
     const ap = m[2];
-    if (h > 24 || min > 59) return null;
+    // 26:00 = 02:00 later tonight (allowed up to the hour the day ends)
+    const maxH = 24 + Math.max(dayStartH() - 1, 0);
+    if (h > maxH || min > 59) return null;
     if (ap === "오후" || ap === "저녁" || ap === "밤") { if (h < 12) h += 12; }
-    else if (ap === "오전" || ap === "아침") { if (h === 12) h = 0; }
-    if (h === 24) h = 0;
+    else if (ap === "오전" || ap === "아침" || ap === "새벽") { if (h === 12) h = 0; }
+    if (h >= 24) h -= 24;
     const rest = (text.slice(0, m.index) + m[1] + text.slice(m.index + m[0].length)).replace(/\s+/g, " ").trim();
     return {time: pad(h) + ":" + pad(min), title: rest || text.trim()};
   }
@@ -1103,7 +1108,15 @@ label.linkbtn input{position:absolute;width:1px;height:1px;opacity:0;pointer-eve
   const $ = (s) => document.querySelector(s);
   const pad = (n) => String(n).padStart(2, "0");
   const ymd = (d) => d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
-  const today = () => ymd(new Date());
+  // a "day" runs until settings.dayStart o'clock the next morning (default 05:00)
+  const dayStartH = () => { const v = settings && settings.dayStart; return typeof v === "number" && v >= 0 && v <= 8 ? v : 5; };
+  const dayOf = (ts) => ymd(new Date(ts - dayStartH() * 3600000));
+  const today = () => dayOf(Date.now());
+  const isEarly = (t) => !!t && Number(t.slice(0, 2)) < dayStartH();
+  // minutes into the planner day: 02:00 counts as 26:00
+  const dayMin = (t) => { const [h, m] = t.split(":").map(Number); return (h < dayStartH() ? h + 24 : h) * 60 + m; };
+  const nowDayMin = () => { const n = new Date(); return (n.getHours() < dayStartH() ? n.getHours() + 24 : n.getHours()) * 60 + n.getMinutes(); };
+  const sortTime = (t) => isEarly(t) ? String(Number(t.slice(0, 2)) + 24) + t.slice(2) : t;
   const parse = (s) => { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d); };
   const addDays = (s, n) => { const d = parse(s); d.setDate(d.getDate() + n); return ymd(d); };
   const diffDays = (a, b) => Math.round((parse(a) - parse(b)) / 86400000);
@@ -1269,7 +1282,7 @@ label.linkbtn input{position:absolute;width:1px;height:1px;opacity:0;pointer-eve
   function whenTs(it){
     if (!it.date || !it.time) return null;
     const [y, m, d] = it.date.split("-").map(Number), [hh, mm] = it.time.split(":").map(Number);
-    return new Date(y, m - 1, d, hh, mm).getTime();
+    return new Date(y, m - 1, d + (isEarly(it.time) ? 1 : 0), hh, mm).getTime();
   }
   const ord = (it) => (typeof it.order === "number" ? it.order : (it.createdAt || 0));
   const elapsed = (it) => (it.spent || 0) + (it.timerStart ? Math.max(0, Date.now() - it.timerStart) : 0);
@@ -1281,7 +1294,7 @@ label.linkbtn input{position:absolute;width:1px;height:1px;opacity:0;pointer-eve
       const x = a.due || "9999-12-31", y = b.due || "9999-12-31";
       if (x !== y) return x < y ? -1 : 1;
     }
-    const ka = (a.date || "9999-12-31") + " " + (a.time || "99:99"), kb = (b.date || "9999-12-31") + " " + (b.time || "99:99");
+    const ka = (a.date || "9999-12-31") + " " + (sortTime(a.time) || "99:99"), kb = (b.date || "9999-12-31") + " " + (sortTime(b.time) || "99:99");
     if (ka !== kb) return ka < kb ? -1 : 1;
     return (a.createdAt || 0) - (b.createdAt || 0);
   }
@@ -1294,7 +1307,7 @@ label.linkbtn input{position:absolute;width:1px;height:1px;opacity:0;pointer-eve
     if (filterCat === "none") return !catOf(i);
     return i.categoryId === filterCat && !!catOf(i);
   }
-  const doneOn = (it) => (it.doneAt ? ymd(new Date(it.doneAt)) : "");
+  const doneOn = (it) => (it.doneAt ? dayOf(it.doneAt) : "");
   function buckets(){
     const t = today();
     const live = all().filter((i) => !i.deleted && passCat(i));
@@ -1343,8 +1356,8 @@ label.linkbtn input{position:absolute;width:1px;height:1px;opacity:0;pointer-eve
     const d = it.date.replace(/-/g, "");
     let dates;
     if (it.time) {
-      const end = new Date(whenTs(it) + 3600000);
-      dates = d + "T" + it.time.replace(":", "") + "00/" + ymd(end).replace(/-/g, "") + "T" + pad(end.getHours()) + pad(end.getMinutes()) + "00";
+      const st = new Date(whenTs(it)), end = new Date(whenTs(it) + 3600000);
+      dates = ymd(st).replace(/-/g, "") + "T" + it.time.replace(":", "") + "00/" + ymd(end).replace(/-/g, "") + "T" + pad(end.getHours()) + pad(end.getMinutes()) + "00";
     } else {
       dates = d + "/" + addDays(it.date, 1).replace(/-/g, "");
     }
@@ -1981,10 +1994,10 @@ label.linkbtn input{position:absolute;width:1px;height:1px;opacity:0;pointer-eve
     const cutoff = now - 3 * 86400000;
     let pruned = false;
     // routines with a set time: a nudge when the app is open, if not yet done today
-    const td = today(), nm = new Date().getHours() * 60 + new Date().getMinutes();
+    const td = today(), nm = nowDayMin();
     for (const r of routines()) {
       if (r.anchor !== "time" || !r.time || !scheduledOn(r, td) || doneOnDay(r, td)) continue;
-      const tm = toMin(r.time); if (nm < tm || nm - tm > 120) continue;
+      const tm = dayMin(r.time); if (nm < tm || nm - tm > 120) continue;
       const key = "rt|" + r.id + "|" + td; if (fired[key]) continue;
       fired[key] = now; lsSet(FIRED_KEY, fired);
       alertUser("루틴 시간이에요", r.title + (r.min ? " (최소: " + r.min + ")" : ""));
@@ -2271,7 +2284,7 @@ label.linkbtn input{position:absolute;width:1px;height:1px;opacity:0;pointer-eve
   function todayClassesHTML(){
     const list = classesOn(today());
     if (!list.length) return "";
-    const nowM = new Date().getHours() * 60 + new Date().getMinutes();
+    const nowM = nowDayMin();
     return '<div class="today-classes">' + list.map(({c, sl}) => '<span class="tc' + (toMin(sl.end) < nowM ? " past" : "") + '" style="--cat:' + esc(courseColor(c)) + '"><b>' + sl.start + "</b>" + esc(c.name || "수업") + (c.place ? " · " + esc(c.place) : "") + "</span>").join("") + "</div>";
   }
   content.addEventListener("click", (e) => {
@@ -2443,7 +2456,7 @@ label.linkbtn input{position:absolute;width:1px;height:1px;opacity:0;pointer-eve
     return true;
   }
   const doneOnDay = (r, d) => (r.log || {})[d] || "";
-  const createdDay = (r) => r.createdAt ? ymd(new Date(r.createdAt)) : "0000-00-00";
+  const createdDay = (r) => r.createdAt ? dayOf(r.createdAt) : "0000-00-00";
   function weekStats(r){
     const ws = weekStart(today()), c = createdDay(r), t = today();
     let done = 0, sched = 0, past = 0;
@@ -2452,8 +2465,8 @@ label.linkbtn input{position:absolute;width:1px;height:1px;opacity:0;pointer-eve
     return {done, goal: Math.min(r.weekly || sched || 7, Math.max(sched, 1))};
   }
   function isNow(r){
-    const now = new Date(), h = now.getHours() + (now.getHours() < 4 ? 24 : 0), m = now.getHours() * 60 + now.getMinutes();
-    if (r.anchor === "time") { if (!r.time) return false; const t = toMin(r.time); return m >= t - 30 && m <= t + 90; }
+    const now = new Date(), h = now.getHours() + (now.getHours() < dayStartH() ? 24 : 0), m = nowDayMin();
+    if (r.anchor === "time") { if (!r.time) return false; const t = dayMin(r.time); return m >= t - 30 && m <= t + 90; }
     const a = ANCHORS.find((x) => x.k === r.anchor); return !!a && h >= a.from && h < a.to;
   }
   function routinesLeftToday(){ const t = today(); return routines().filter((r) => scheduledOn(r, t) && !doneOnDay(r, t)).length; }
@@ -2702,7 +2715,7 @@ label.linkbtn input{position:absolute;width:1px;height:1px;opacity:0;pointer-eve
   function decisionCardHTML(d){
     const open = glOpen === d.id, opts = d.options || [], decided = d.status === "decided";
     const name = (id) => (opts.find((o) => o.id === id) || {}).name || "";
-    const meta = decided ? "→ " + name(d.choice) + (d.decidedAt ? " · " + fmtDate(ymd(new Date(d.decidedAt))) + " 결정" : "")
+    const meta = decided ? "→ " + name(d.choice) + (d.decidedAt ? " · " + fmtDate(dayOf(d.decidedAt)) + " 결정" : "")
       : [d.due ? farDate(d.due) + "까지 · " + dday(d.due) : "", d.lean && name(d.lean) ? "지금은 " + name(d.lean) + " 쪽" : ""].filter(Boolean).join(" · ");
     let h = '<div class="rt-card gl-card' + (decided ? " done" : "") + '" data-gl="' + esc(d.id) + '">' +
       '<button type="button" class="gl-head" data-glp="toggle" aria-expanded="' + open + '"><span class="rt-name">' + esc(d.title) + "</span>" + (meta ? '<span class="rt-sub">' + esc(meta) + "</span>" : "") + "</button>";
@@ -2943,7 +2956,7 @@ label.linkbtn input{position:absolute;width:1px;height:1px;opacity:0;pointer-eve
   function laterRange(x){
     const p = x.period || {};
     if ((p.type === "break" || p.type === "term") && !p.start && !p.end) {
-      const r = termRange(ymd(new Date(x.createdAt || Date.now())), p.type) || termRange(today(), p.type);
+      const r = termRange(dayOf(x.createdAt || Date.now()), p.type) || termRange(today(), p.type);
       if (r) return r;
     }
     return {start: p.start || "", end: p.end || ""};
@@ -3124,7 +3137,7 @@ label.linkbtn input{position:absolute;width:1px;height:1px;opacity:0;pointer-eve
   }
   function recordFocus(f, end){
     if (end - f.start < 5000) return;
-    const day = ymd(new Date(f.start)), id = "sd-" + day;
+    const day = dayOf(f.start), id = "sd-" + day;
     const cur = items.get(id) || {kind: "studyday", date: day, sessions: [], createdAt: Date.now()};
     commit(id, Object.assign({}, cur, {sessions: (cur.sessions || []).concat([{c: f.categoryId || "", s: f.start, e: end}]), deleted: false}));
   }
@@ -3183,7 +3196,7 @@ label.linkbtn input{position:absolute;width:1px;height:1px;opacity:0;pointer-eve
     content.querySelectorAll("[data-live-cat]").forEach((el) => { el.textContent = fmtDur(tl[el.dataset.liveCat] || 0); });
     const br = $("#tpBreak");
     const busy = settings.focus || activeItem();
-    br.textContent = !busy && settings.lastStop && ymd(new Date(settings.lastStop)) === today() ? "쉬는 중 · " + fmtDur(Date.now() - settings.lastStop) : (activeItem() ? "할 일 타이머 진행 중 · " + (activeItem().title || "") : "");
+    br.textContent = !busy && settings.lastStop && dayOf(settings.lastStop) === today() ? "쉬는 중 · " + fmtDur(Date.now() - settings.lastStop) : (activeItem() ? "할 일 타이머 진행 중 · " + (activeItem().title || "") : "");
   }
   content.addEventListener("click", (e) => {
     const b = e.target.closest("[data-tp]"); if (!b) return;
@@ -3616,17 +3629,17 @@ label.linkbtn input{position:absolute;width:1px;height:1px;opacity:0;pointer-eve
       if (it.deleted) continue;
       const cat = catOf(it) ? it.categoryId : "";
       let logged = 0;
-      for (const ss of (Array.isArray(it.sessions) ? it.sessions : [])) { const ms = ss.e - ss.s; logged += ms; add(ymd(new Date(ss.s)), cat, ms); }
-      if (it.timerStart) add(ymd(new Date(it.timerStart)), cat, now - it.timerStart);
+      for (const ss of (Array.isArray(it.sessions) ? it.sessions : [])) { const ms = ss.e - ss.s; logged += ms; add(dayOf(ss.s), cat, ms); }
+      if (it.timerStart) add(dayOf(it.timerStart), cat, now - it.timerStart);
       const legacy = (it.spent || 0) - logged;
-      if (legacy > 60000) add(ymd(new Date(it.doneAt || it.updatedAt || now)), cat, legacy);
+      if (legacy > 60000) add(dayOf(it.doneAt || it.updatedAt || now), cat, legacy);
     }
     const validCat = (c) => (c && settings.categories.some((x) => x.id === c)) ? c : "";
     for (const [, d] of items) {
       if (d.kind !== "studyday" || d.deleted) continue;
-      for (const ss of (Array.isArray(d.sessions) ? d.sessions : [])) add(ymd(new Date(ss.s)), validCat(ss.c), ss.e - ss.s);
+      for (const ss of (Array.isArray(d.sessions) ? d.sessions : [])) add(dayOf(ss.s), validCat(ss.c), ss.e - ss.s);
     }
-    if (settings.focus) add(ymd(new Date(settings.focus.start)), validCat(settings.focus.categoryId), now - settings.focus.start);
+    if (settings.focus) add(dayOf(settings.focus.start), validCat(settings.focus.categoryId), now - settings.focus.start);
     return byDay;
   }
   function statsHTML(){
@@ -3923,7 +3936,22 @@ label.linkbtn input{position:absolute;width:1px;height:1px;opacity:0;pointer-eve
   });
 
   const now0 = new Date();
-  $("#todayLabel").innerHTML = '<span class="big">' + pad(now0.getMonth() + 1) + "." + pad(now0.getDate()) + '</span><span class="dow">' + WD_EN[now0.getDay()] + "<br>" + WD[now0.getDay()] + "요일</span>";
+  let shownDay = "";
+  function drawHeaderDate(){
+    shownDay = today(); const d0 = parse(shownDay);
+    $("#todayLabel").innerHTML = '<span class="big">' + pad(d0.getMonth() + 1) + "." + pad(d0.getDate()) + '</span><span class="dow">' + WD_EN[d0.getDay()] + "<br>" + WD[d0.getDay()] + "요일</span>";
+  }
+  drawHeaderDate();
+  const dsSel = $("#dayStartSel");
+  const syncDaySel = () => { dsSel.value = String(dayStartH()); };
+  syncDaySel();
+  dsSel.addEventListener("change", () => {
+    commitSettings({dayStart: Number(dsSel.value)}); drawHeaderDate(); render();
+    showToast(dsSel.value === "0" ? "밤 12시에 하루가 바뀌어요" : "새벽 " + dsSel.value + "시까지는 전날로 쳐요");
+  });
+  setInterval(() => { syncDaySel(); if (today() !== shownDay) { drawHeaderDate(); render(); } }, 30000);
+  setInterval(() => { if (today() !== shownDay) { drawHeaderDate(); render(); } }, 30000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && today() !== shownDay) { drawHeaderDate(); render(); } });
 
   // ================= cloud =================
   let pulledAt = lsGet(PULL_KEY, null);

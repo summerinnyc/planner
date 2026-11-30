@@ -1,4 +1,4 @@
-// PLANNER_WIDGET v2 — Summer's planner, today's to-dos as an iPhone widget (runs inside the Scriptable app).
+// PLANNER_WIDGET v3 — Summer's planner, today's to-dos as an iPhone widget (runs inside the Scriptable app).
 // Loaded by a small loader script; do not paste this file directly.
 // Read-only: it signs in with the planner account kept in the phone's Keychain and reads today's tasks.
 
@@ -11,16 +11,20 @@ const K_MAIL = "planner.widget.email", K_PW = "planner.widget.pw", CACHE = "plan
 const WD = "일월화수목금토";
 const pad = (n) => String(n).padStart(2, "0");
 const ymd = (d) => d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
+// the planner's day runs until settings.dayStart o'clock (default 05:00)
+const dayStartOf = (settings) => { const v = settings && settings.dayStart; return typeof v === "number" && v >= 0 && v <= 8 ? v : 5; };
+const dayOf = (ts, ds) => ymd(new Date(ts - ds * 3600000));
 
 // ---------- choosing what to show (same rules as the app's "오늘" list) ----------
 function pick(rows, settings, t) {
-  const sort = (settings && settings.sort) || "datetime";
+  const sort = (settings && settings.sort) || "datetime", ds = dayStartOf(settings);
+  const st = (x) => x && Number(x.slice(0, 2)) < ds ? String(Number(x.slice(0, 2)) + 24) + x.slice(2) : x;
   const ord = (i) => (i.order == null ? i.createdAt || 0 : i.order);
   const cmp = (a, b) => {
     if (sort === "created") return (a.createdAt || 0) - (b.createdAt || 0);
     if (sort === "manual") return ord(a) - ord(b);
     if (sort === "due") { const x = a.due || "9999-12-31", y = b.due || "9999-12-31"; if (x !== y) return x < y ? -1 : 1; }
-    const ka = (a.date || "9999-12-31") + " " + (a.time || "99:99"), kb = (b.date || "9999-12-31") + " " + (b.time || "99:99");
+    const ka = (a.date || "9999-12-31") + " " + (st(a.time) || "99:99"), kb = (b.date || "9999-12-31") + " " + (st(b.time) || "99:99");
     if (ka !== kb) return ka < kb ? -1 : 1;
     return (a.createdAt || 0) - (b.createdAt || 0);
   };
@@ -34,13 +38,13 @@ function pick(rows, settings, t) {
   return {
     later: live.filter((i) => !i.done && i.date && i.date > t).sort(cmp).map((i) => shape(i, {later: true})),
     today: live.filter((i) => !i.done && i.date === t).sort(cmp).map((i) => shape(i, {})),
-    done: live.filter((i) => i.done && i.doneAt && ymd(new Date(i.doneAt)) === t).sort((a, b) => (b.doneAt || 0) - (a.doneAt || 0)).map((i) => shape(i, {done: true})),
+    done: live.filter((i) => i.done && i.doneAt && dayOf(i.doneAt, ds) === t).sort((a, b) => (b.doneAt || 0) - (a.doneAt || 0)).map((i) => shape(i, {done: true})),
   };
 }
 
 if (typeof ListWidget === "undefined") {
   // not inside Scriptable (tests)
-  module.exports = {pick, ymd};
+  module.exports = {pick, ymd, dayOf};
 } else {
   // ---------- account ----------
   async function askLogin(msg) {
@@ -74,9 +78,12 @@ if (typeof ListWidget === "undefined") {
     if (!Array.isArray(j)) throw new Error("query");
     return j;
   }
-  async function load(t) {
+  async function load() {
     const token = await signIn();
     const enc = encodeURIComponent;
+    let settings = null;
+    try { const s = await get("settings?select=data", token); settings = s[0] && s[0].data; } catch (e) {}
+    const t = dayOf(Date.now(), dayStartOf(settings));
     let rows;
     try {
       // unfinished tasks dated today or later, plus the most recently finished ones
@@ -86,16 +93,16 @@ if (typeof ListWidget === "undefined") {
     } catch (e) {
       rows = await get("items?select=id,data&order=server_ts.desc&limit=1000", token);
     }
-    let settings = null;
-    try { const s = await get("settings?select=data", token); settings = s[0] && s[0].data; } catch (e) {}
-    return pick(rows, settings, t);
+    const out = pick(rows, settings, t);
+    out.day = t;
+    return out;
   }
 
   // ---------- drawing ----------
   const INK = Color.dynamic(new Color("#111111"), new Color("#f0f0f0"));
   const PAPER = Color.dynamic(new Color("#ffffff"), new Color("#0f0f0f"));
   const MUTED = Color.dynamic(new Color("#6c6c6c"), new Color("#9b9b9b"));
-  const tomorrow = ymd(new Date(Date.now() + 86400000));
+  let tomorrow = ymd(new Date(Date.now() + 86400000));
 
   function row(w, it, big) {
     const s = w.addStack();
@@ -128,6 +135,8 @@ if (typeof ListWidget === "undefined") {
     const big = fam === "large" || fam === "extraLarge";
     const max = fam === "small" ? 3 : fam === "medium" ? 3 : 10;
     const now = new Date();
+    const shown = data && data.day ? new Date(Number(data.day.slice(0, 4)), Number(data.day.slice(5, 7)) - 1, Number(data.day.slice(8, 10))) : now;
+    if (data && data.day) { const n = new Date(shown); n.setDate(n.getDate() + 1); tomorrow = ymd(n); }
     const w = new ListWidget();
     w.backgroundColor = PAPER;
     w.url = CFG.app;
@@ -136,10 +145,10 @@ if (typeof ListWidget === "undefined") {
 
     const head = w.addStack();
     head.layoutHorizontally(); head.bottomAlignContent();
-    const dt = head.addText((now.getMonth() + 1) + "." + pad(now.getDate()));
+    const dt = head.addText((shown.getMonth() + 1) + "." + pad(shown.getDate()));
     dt.font = Font.heavySystemFont(big ? 24 : 19); dt.textColor = INK;
     head.addSpacer(6);
-    const wd = head.addText(WD[now.getDay()] + "요일");
+    const wd = head.addText(WD[shown.getDay()] + "요일");
     wd.font = Font.mediumSystemFont(big ? 12 : 11); wd.textColor = MUTED;
     head.addSpacer();
     if (data) {
@@ -180,7 +189,7 @@ if (typeof ListWidget === "undefined") {
   // ---------- run ----------
   const fm = FileManager.local();
   const cachePath = fm.joinPath(fm.documentsDirectory(), CACHE);
-  const t = ymd(new Date());
+  const t = dayOf(Date.now(), 5);
   let widget;
   const hasLogin = Keychain.contains(K_MAIL) && Keychain.contains(K_PW);
   if (!hasLogin && config.runsInWidget) {
@@ -189,18 +198,18 @@ if (typeof ListWidget === "undefined") {
     let ok = hasLogin || (await askLogin());
     let data = null, note = "";
     if (ok) {
-      try { data = await load(t); }
+      try { data = await load(); }
       catch (e) {
         if (e.login && !config.runsInWidget) {
           ok = await askLogin("이메일이나 비밀번호가 맞지 않아요. 다시 넣어 주세요.");
-          if (ok) { try { data = await load(t); } catch (e2) {} }
+          if (ok) { try { data = await load(); } catch (e2) {} }
         }
       }
     }
-    if (data) { try { fm.writeString(cachePath, JSON.stringify({t, data})); } catch (e) {} }
+    if (data) { try { fm.writeString(cachePath, JSON.stringify({t: data.day, data})); } catch (e) {} }
     else if (fm.fileExists(cachePath)) {
       // offline: show the last list we saw today
-      try { const c = JSON.parse(fm.readString(cachePath)); if (c.t === t && c.data.later) { data = c.data; note = "오프라인"; } } catch (e) {}
+      try { const c = JSON.parse(fm.readString(cachePath)); if ((c.t === t || c.t === ymd(new Date())) && c.data.later) { data = c.data; note = "오프라인"; } } catch (e) {}
     }
     widget = build(data, data ? note : ok ? "불러오지 못했어요. 인터넷 연결을 확인해 주세요" : "로그인이 필요해요");
   }
