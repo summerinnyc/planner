@@ -1082,7 +1082,7 @@ label.linkbtn input{position:absolute;width:1px;height:1px;opacity:0;pointer-eve
     let m = v.match(/^(\d{1,2})(?:[:.]?(\d{2}))?$/);
     if (m) {
       const h = Number(m[1]), mi = m[2] != null ? Number(m[2]) : 0;
-      return h <= 24 + Math.max(dayStartH() - 1, 0) && mi < 60 ? pad(h % 24) + ":" + pad(mi) : null;
+      return h <= 29 && mi < 60 ? pad(h) + ":" + pad(mi) : null;
     }
     const p = parseTime(v);
     return p && p.title === v.trim() ? null : (p ? p.time : null);
@@ -1095,12 +1095,10 @@ label.linkbtn input{position:absolute;width:1px;height:1px;opacity:0;pointer-eve
     let h = Number(m[3]);
     const min = m[4] != null ? Number(m[4]) : m[5] != null ? Number(m[5]) : m[6] ? 30 : 0;
     const ap = m[2];
-    // 26:00 = 02:00 later tonight (allowed up to the hour the day ends)
-    const maxH = 24 + Math.max(dayStartH() - 1, 0);
-    if (h > maxH || min > 59) return null;
+    // 27:00 = 3 a.m. at the end of that day (kept as 27:00)
+    if (h > 29 || min > 59) return null;
     if (ap === "오후" || ap === "저녁" || ap === "밤") { if (h < 12) h += 12; }
     else if (ap === "오전" || ap === "아침" || ap === "새벽") { if (h === 12) h = 0; }
-    if (h >= 24) h -= 24;
     const rest = (text.slice(0, m.index) + m[1] + text.slice(m.index + m[0].length)).replace(/\s+/g, " ").trim();
     return {time: pad(h) + ":" + pad(min), title: rest || text.trim()};
   }
@@ -1109,7 +1107,7 @@ label.linkbtn input{position:absolute;width:1px;height:1px;opacity:0;pointer-eve
   const pad = (n) => String(n).padStart(2, "0");
   const ymd = (d) => d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
   // a "day" runs until settings.dayStart o'clock the next morning (default 05:00)
-  const dayStartH = () => { const v = settings && settings.dayStart; return typeof v === "number" && v >= 0 && v <= 8 ? v : 5; };
+  const dayStartH = () => { const v = settings && settings.dayStart; return typeof v === "number" && v >= 0 && v <= 8 ? v : 0; };
   const dayOf = (ts) => ymd(new Date(ts - dayStartH() * 3600000));
   const today = () => dayOf(Date.now());
   const isEarly = (t) => !!t && Number(t.slice(0, 2)) < dayStartH();
@@ -1311,9 +1309,12 @@ label.linkbtn input{position:absolute;width:1px;height:1px;opacity:0;pointer-eve
   function buckets(){
     const t = today();
     const live = all().filter((i) => !i.deleted && passCat(i));
+    // last night's 24:00+ to-dos (e.g. 27:00) stay in Today until a few hours after their time
+    const y = addDays(t, -1), now = Date.now();
+    const tonight = (i) => i.date === y && i.time && i.time >= "24:00" && now < whenTs(i) + 3 * 3600000;
     return {
-      late: live.filter((i) => !i.done && i.date && i.date < t).sort(cmp),
-      today: live.filter((i) => !i.done && i.date === t).sort(cmp),
+      late: live.filter((i) => !i.done && i.date && i.date < t && !tonight(i)).sort(cmp),
+      today: live.filter((i) => !i.done && (i.date === t || tonight(i))).sort(cmp),
       doneToday: live.filter((i) => i.done && doneOn(i) === t).sort((a, b) => (b.doneAt || 0) - (a.doneAt || 0)),
       upcoming: live.filter((i) => !i.done && i.date && i.date > t).sort(cmp),
       someday: live.filter((i) => !i.done && !i.date).sort(cmp),
@@ -1357,7 +1358,7 @@ label.linkbtn input{position:absolute;width:1px;height:1px;opacity:0;pointer-eve
     let dates;
     if (it.time) {
       const st = new Date(whenTs(it)), end = new Date(whenTs(it) + 3600000);
-      dates = ymd(st).replace(/-/g, "") + "T" + it.time.replace(":", "") + "00/" + ymd(end).replace(/-/g, "") + "T" + pad(end.getHours()) + pad(end.getMinutes()) + "00";
+      dates = ymd(st).replace(/-/g, "") + "T" + pad(st.getHours()) + pad(st.getMinutes()) + "00/" + ymd(end).replace(/-/g, "") + "T" + pad(end.getHours()) + pad(end.getMinutes()) + "00";
     } else {
       dates = d + "/" + addDays(it.date, 1).replace(/-/g, "");
     }
@@ -1367,14 +1368,16 @@ label.linkbtn input{position:absolute;width:1px;height:1px;opacity:0;pointer-eve
   }
   function rowHTML(it, showDate){
     const t = today();
-    const overdue = !it.done && it.date && it.date < t;
+    const lastNight = it.date === addDays(t, -1) && it.time && it.time >= "24:00" && Date.now() < whenTs(it);
+    const overdue = !it.done && it.date && it.date < t && !lastNight;
     const cat = catOf(it);
     const isOpen = openSet.has(it.id);
     const running = !!it.timerStart;
     const manual = settings.sort === "manual" && !it.done;
     const spent = elapsed(it);
     let chips = "";
-    if (showDate && it.date) chips += '<span class="chip">' + esc(fmtDate(it.date)) + "</span>";
+    if (lastNight && !it.done) chips += '<span class="chip">어젯밤</span>';
+    if (showDate && it.date && !lastNight) chips += '<span class="chip">' + esc(fmtDate(it.date)) + "</span>";
     if (overdue) chips += '<span class="chip alert late">' + diffDays(t, it.date) + "일 지남</span>";
     chips += dueChip(it);
     if (running) chips += '<span class="chip strong">진행 중</span>';
@@ -2218,7 +2221,7 @@ label.linkbtn input{position:absolute;width:1px;height:1px;opacity:0;pointer-eve
     });
     let lo = 9 * 60, hi = 18 * 60;
     for (const l of blocks) for (const b of l) { lo = Math.min(lo, b.s); hi = Math.max(hi, b.e); }
-    lo = Math.max(0, Math.floor(lo / 60) * 60); hi = Math.min(24 * 60, Math.ceil(hi / 60) * 60);
+    lo = Math.max(0, Math.floor(lo / 60) * 60); hi = Math.min(30 * 60, Math.ceil(hi / 60) * 60);
     const hours = (hi - lo) / 60;
     let h = '<div class="week" style="--hours:' + hours + '"><div class="wk-corner"></div>';
     days.forEach((d) => {

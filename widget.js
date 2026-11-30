@@ -1,4 +1,4 @@
-// PLANNER_WIDGET v3 — Summer's planner, today's to-dos as an iPhone widget (runs inside the Scriptable app).
+// PLANNER_WIDGET v4 — Summer's planner, today's to-dos as an iPhone widget (runs inside the Scriptable app).
 // Loaded by a small loader script; do not paste this file directly.
 // Read-only: it signs in with the planner account kept in the phone's Keychain and reads today's tasks.
 
@@ -12,7 +12,7 @@ const WD = "일월화수목금토";
 const pad = (n) => String(n).padStart(2, "0");
 const ymd = (d) => d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
 // the planner's day runs until settings.dayStart o'clock (default 05:00)
-const dayStartOf = (settings) => { const v = settings && settings.dayStart; return typeof v === "number" && v >= 0 && v <= 8 ? v : 5; };
+const dayStartOf = (settings) => { const v = settings && settings.dayStart; return typeof v === "number" && v >= 0 && v <= 8 ? v : 0; };
 const dayOf = (ts, ds) => ymd(new Date(ts - ds * 3600000));
 
 // ---------- choosing what to show (same rules as the app's "오늘" list) ----------
@@ -31,13 +31,16 @@ function pick(rows, settings, t) {
   const seen = new Set();
   const live = rows.map((r) => Object.assign({id: r.id}, r.data || {}))
     .filter((i) => { if (seen.has(i.id)) return false; seen.add(i.id); return (!i.kind || i.kind === "task") && !i.deleted && !i.purged; });
+  // last night's 24:00+ to-dos (e.g. 27:00) still count until a few hours after their time
+  const yd = (() => { const d = new Date(Number(t.slice(0, 4)), Number(t.slice(5, 7)) - 1, Number(t.slice(8, 10)) - 1); return ymd(d); })();
+  const tonight = (i) => i.date === yd && i.time && i.time >= "24:00" && Date.now() < new Date(Number(yd.slice(0, 4)), Number(yd.slice(5, 7)) - 1, Number(yd.slice(8, 10)), Number(i.time.slice(0, 2)) + 3, Number(i.time.slice(3, 5))).getTime();
   const cats = {};
   for (const c of (settings && settings.categories) || []) cats[c.id] = c.color;
   const color = (i) => cats[i.categoryId] || null;
   const shape = (i, extra) => Object.assign({title: i.title || "", time: i.time || "", date: i.date || "", color: color(i)}, extra);
   return {
     later: live.filter((i) => !i.done && i.date && i.date > t).sort(cmp).map((i) => shape(i, {later: true})),
-    today: live.filter((i) => !i.done && i.date === t).sort(cmp).map((i) => shape(i, {})),
+    today: live.filter((i) => !i.done && (i.date === t || tonight(i))).sort(cmp).map((i) => shape(i, {})),
     done: live.filter((i) => i.done && i.doneAt && dayOf(i.doneAt, ds) === t).sort((a, b) => (b.doneAt || 0) - (a.doneAt || 0)).map((i) => shape(i, {done: true})),
   };
 }
@@ -84,10 +87,11 @@ if (typeof ListWidget === "undefined") {
     let settings = null;
     try { const s = await get("settings?select=data", token); settings = s[0] && s[0].data; } catch (e) {}
     const t = dayOf(Date.now(), dayStartOf(settings));
+    const yd = ymd(new Date(Number(t.slice(0, 4)), Number(t.slice(5, 7)) - 1, Number(t.slice(8, 10)) - 1));
     let rows;
     try {
       // unfinished tasks dated today or later, plus the most recently finished ones
-      const open = await get("items?select=id,data&" + enc("data->>date") + "=gte." + t + "&and=" + enc("(or(data->>kind.is.null,data->>kind.eq.task),or(data->>done.is.null,data->>done.eq.false))") + "&limit=500", token);
+      const open = await get("items?select=id,data&" + enc("data->>date") + "=gte." + yd + "&and=" + enc("(or(data->>kind.is.null,data->>kind.eq.task),or(data->>done.is.null,data->>done.eq.false))") + "&limit=500", token);
       const done = await get("items?select=id,data&" + enc("data->>done") + "=eq.true&order=server_ts.desc&limit=40", token);
       rows = open.concat(done);
     } catch (e) {
@@ -189,7 +193,7 @@ if (typeof ListWidget === "undefined") {
   // ---------- run ----------
   const fm = FileManager.local();
   const cachePath = fm.joinPath(fm.documentsDirectory(), CACHE);
-  const t = dayOf(Date.now(), 5);
+  const t = dayOf(Date.now(), 0);
   let widget;
   const hasLogin = Keychain.contains(K_MAIL) && Keychain.contains(K_PW);
   if (!hasLogin && config.runsInWidget) {
