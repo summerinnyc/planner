@@ -1,0 +1,36 @@
+{
+  "name": "planner-deskmate",
+  "productName": "Summer 데스크메이트",
+  "version": "1.0.0",
+  "description": "Summer 플래너의 작은 책상 친구",
+  "main": "main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win nsis portable"
+  },
+  "devDependencies": {
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "io.github.summerinnyc.deskmate",
+    "productName": "Summer 데스크메이트",
+    "directories": { "output": "dist", "buildResources": "build" },
+    "files": ["main.js", "preload.js", "renderer/**/*"],
+    "win": {
+      "icon": "build/icon.png",
+      "target": ["nsis", "portable"]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "shortcutName": "데스크메이트",
+      "artifactName": "DeskMate-설치-${version}.${ext}"
+    },
+    "portable": {
+      "artifactName": "DeskMate-바로실행-${version}.${ext}"
+    }
+  }
+}
