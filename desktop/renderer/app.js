@@ -36,7 +36,15 @@
   const today = () => ymd(new Date(Date.now() - dayStartH() * 3600000));
   const isEarly = (t) => !!t && Number(t.slice(0, 2)) < dayStartH();
   const sortTime = (t) => isEarly(t) ? String(Number(t.slice(0, 2)) + 24) + t.slice(2) : t;
-  const catColor = (it) => { const c = (psettings.categories || []).find((x) => x.id === it.categoryId); return c ? c.color : null; };
+  const cats = () => (psettings.categories || []).filter((c) => c && c.id);
+  const catOf = (it) => (it && it.categoryId && cats().find((x) => x.id === it.categoryId)) || null;
+  // the planner's 과목/category as a small coloured label; falls back to a dot when it has no name
+  const catTag = (it) => {
+    const c = catOf(it); if (!c) return "";
+    const col = /^#[0-9a-fA-F]{6}$/.test(c.color) ? c.color : "#c9a3b0";
+    return c.name ? '<span class="cat" style="--c:' + col + '">' + esc(c.name) + "</span>" : '<span class="dot" style="background:' + col + '"></span>';
+  };
+  const catOptions = (selId) => '<option value="">과목 없음</option>' + cats().map((c) => '<option value="' + esc(c.id) + '"' + (c.id === selId ? " selected" : "") + ">" + esc(c.name || "(이름 없음)") + "</option>").join("");
   const isTask = (d) => !d.kind || d.kind === "task";
   const live = (d) => !d.deleted && !d.purged;
   const all = (pred) => [...items.entries()].filter(([, d]) => live(d) && pred(d)).map(([id, d]) => Object.assign({ id }, d));
@@ -263,13 +271,13 @@
     $("#progTxt").textContent = n ? n + "개 중 " + k + "개 완료" : "할 일을 적어 보세요";
     $("#progBar").style.width = n ? Math.round((k / n) * 100) + "%" : "0";
     const row = (x) => {
-      if (editing === x.id) return '<li class="task" data-id="' + esc(x.id) + '"><input class="edit" data-edit value="' + esc((x.time ? x.time + " " : "") + (x.title || "")) + '" maxlength="200"></li>';
-      const c = catColor(x);
+      if (editing === x.id) return '<li class="task editing" data-id="' + esc(x.id) + '"><input class="edit" data-edit value="' + esc((x.time ? x.time + " " : "") + (x.title || "")) + '" maxlength="200">' +
+        (cats().length ? '<select class="catsel" data-editcat aria-label="과목">' + catOptions(x.categoryId || "") + "</select>" : "") + "</li>";
       return '<li class="task' + (x.done ? " done" : "") + '" data-id="' + esc(x.id) + '">' +
         '<button type="button" class="check" data-act="toggle" aria-label="' + (x.done ? "완료 취소" : "완료") + '">' + CHECK + "</button>" +
         (x.time && !x.done ? '<span class="tm">' + esc(x.time) + "</span>" : "") +
         '<span class="ttl">' + esc(x.title || "(제목 없음)") + "</span>" +
-        (c ? '<span class="dot" style="background:' + esc(c) + '"></span>' : "") +
+        catTag(x) +
         '<span class="acts">' +
         (x.done ? "" : '<button type="button" class="ic" data-act="tmr" title="다음 날로" aria-label="다음 날로">' + I_TMR + "</button>") +
         '<button type="button" class="ic" data-act="edit" title="고치기" aria-label="고치기">' + I_EDIT + "</button>" +
@@ -277,7 +285,8 @@
     };
     $("#tasks").innerHTML = n ? open.concat(done).map(row).join("") : '<li class="emptymsg">' + (rel === 0 ? "오늘은 아직 할 일이 없어요" : "이 날은 할 일이 없어요") + "</li>";
     const inp = $("[data-edit]");
-    if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+    if (inp && document.activeElement !== inp && !(document.activeElement && document.activeElement.matches("[data-editcat]"))) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+    drawAddCat();
     const motto = $("#motto");
     if (document.activeElement !== motto) motto.value = deskRow().motto || "";
   }
@@ -301,29 +310,52 @@
     render();
   });
   function finishEdit(save) {
-    const inp = $("[data-edit]"); const id = editing; editing = null;
+    const inp = $("[data-edit]"), cs = $("[data-editcat]"); const id = editing; editing = null;
     if (save && inp && id && items.get(id)) {
       const raw = inp.value.trim();
       if (raw) {
         const p = parseTime(raw), cur = items.get(id);
-        commit(id, Object.assign({}, cur, { title: p ? p.title : raw, time: p ? p.time : "", remind: p ? (cur.remind == null ? 0 : cur.remind) : null }));
+        const patch = { title: p ? p.title : raw, time: p ? p.time : "", remind: p ? (cur.remind == null ? 0 : cur.remind) : null };
+        if (cs) patch.categoryId = cs.value || null;
+        commit(id, Object.assign({}, cur, patch));
       }
     }
     render();
   }
   $("#tasks").addEventListener("keydown", (e) => {
-    if (!e.target.matches("[data-edit]")) return;
+    if (!e.target.matches("[data-edit], [data-editcat]")) return;
     if (e.key === "Enter") { e.preventDefault(); finishEdit(true); }
     else if (e.key === "Escape") finishEdit(false);
   });
-  $("#tasks").addEventListener("focusout", (e) => { if (e.target.matches("[data-edit]") && editing) finishEdit(true); });
+  // leaving the row (not just moving between the text box and the 과목 list) saves
+  $("#tasks").addEventListener("focusout", (e) => {
+    if (!editing || !e.target.matches("[data-edit], [data-editcat]")) return;
+    const li = e.target.closest("li");
+    if (e.relatedTarget && li && li.contains(e.relatedTarget)) return;
+    finishEdit(true);
+  });
+  $("#tasks").addEventListener("change", (e) => { if (e.target.matches("[data-editcat]")) { const i = $("[data-edit]"); if (i) i.focus(); } });
+  // 과목 for new to-dos: remembers the last one picked
+  function drawAddCat() {
+    const s = $("#addCat"), list = cats();
+    s.hidden = !list.length;
+    if (!list.length) return;
+    if (prefs.addCat && !list.some((c) => c.id === prefs.addCat)) prefs.addCat = "";
+    const html = catOptions(prefs.addCat || "");
+    if (s.dataset.html !== html) { s.innerHTML = html; s.dataset.html = html; }
+    s.value = prefs.addCat || "";
+    const c = catOf({ categoryId: prefs.addCat });
+    s.style.setProperty("--c", c && /^#[0-9a-fA-F]{6}$/.test(c.color) ? c.color : "transparent");
+    s.classList.toggle("has", !!c);
+  }
+  $("#addCat").addEventListener("change", (e) => { prefs.addCat = e.target.value; savePrefs(); drawAddCat(); $("#addTitle").focus(); });
   $("#addForm").addEventListener("submit", (e) => {
     e.preventDefault();
     const raw = $("#addTitle").value.trim(); if (!raw) return;
     const p = parseTime(raw), now = Date.now();
     commit(newId(), {
       kind: "task", title: p ? p.title : raw, note: "", date: shownDay(), time: p ? p.time : "", due: "",
-      categoryId: null, remind: p ? 0 : null, done: false, doneAt: null, deleted: false,
+      categoryId: (prefs.addCat && catOf({ categoryId: prefs.addCat })) ? prefs.addCat : null, remind: p ? 0 : null, done: false, doneAt: null, deleted: false,
       createdAt: now, order: now, spent: 0, timerStart: null, timerGoal: null,
     });
     $("#addTitle").value = "";
@@ -364,8 +396,8 @@
     $("#cal").innerHTML = h;
     const sd = parse(calSel);
     $("#calDayLabel").textContent = (sd.getMonth() + 1) + "월 " + sd.getDate() + "일 (" + WD[sd.getDay()] + ")";
-    const rows = marks.filter((x) => x.date === calSel).map((x) => '<li><span class="tag">' + esc(x.kind === "dday" ? "D-day" : EXAM[x.examType] || "시험") + '</span><span class="nm">' + esc(x.title || "") + "</span>" + (x.time ? '<span class="muted sm">' + esc(x.time) + "</span>" : "") + "</li>")
-      .concat(tasks.filter((x) => x.date === calSel).sort(cmpTask).map((x) => '<li class="' + (x.done ? "done" : "") + '"><span class="tag pink">' + (x.done ? "완료" : x.time ? esc(x.time) : "할 일") + '</span><span class="nm">' + esc(x.title || "") + "</span></li>"));
+    const rows = marks.filter((x) => x.date === calSel).map((x) => '<li><span class="tag">' + esc(x.kind === "dday" ? "D-day" : EXAM[x.examType] || "시험") + '</span><span class="nm">' + esc(x.title || "") + "</span>" + catTag(x) + (x.time ? '<span class="muted sm">' + esc(x.time) + "</span>" : "") + "</li>")
+      .concat(tasks.filter((x) => x.date === calSel).sort(cmpTask).map((x) => '<li class="' + (x.done ? "done" : "") + '"><span class="tag pink">' + (x.done ? "완료" : x.time ? esc(x.time) : "할 일") + '</span><span class="nm">' + esc(x.title || "") + "</span>" + catTag(x) + "</li>"));
     $("#calList").innerHTML = rows.length ? rows.join("") : '<li class="emptymsg" style="justify-content:center">일정이 없어요</li>';
   }
   $("#cal").addEventListener("click", (e) => { const b = e.target.closest("[data-day]"); if (!b) return; calSel = b.dataset.day; drawCal(); });
@@ -405,7 +437,7 @@
       return pa ? (a.date < b.date ? 1 : -1) : a.date < b.date ? -1 : a.date > b.date ? 1 : 0;
     });
     $("#ddList").innerHTML = list.length ? list.map((x) =>
-      '<li data-dd="' + esc(x.id) + '" class="' + (f && f.id === x.id ? "feat" : "") + '"><span class="ddn">' + ddLabel(x.date) + '</span><span class="nm">' + esc(ddTitle(x)) + "</span>" +
+      '<li data-dd="' + esc(x.id) + '" class="' + (f && f.id === x.id ? "feat" : "") + '"><span class="ddn">' + ddLabel(x.date) + '</span><span class="nm">' + esc(ddTitle(x)) + "</span>" + catTag(x) +
       (x.src === "exam" ? '<span class="tag">플래너</span>' : '<button type="button" class="ic" data-dddel="' + esc(x.id) + '" aria-label="지우기" title="지우기">' + I_DEL + "</button>") + "</li>").join("")
       : '<li class="emptymsg" style="justify-content:center">아직 없어요</li>';
   }

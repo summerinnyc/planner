@@ -116,6 +116,14 @@ input:focus, textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px
 .task .ttl { flex: 1; min-width: 0; font-size: 13.5px; word-break: break-all; user-select: text; }
 .task.done .ttl { color: var(--muted); text-decoration: line-through; text-decoration-color: var(--accent); }
 .tm { flex: none; font-size: 10.5px; font-weight: 700; color: var(--accent-ink); background: var(--soft); padding: 2px 6px; border-radius: 7px; }
+.cat { flex: none; max-width: 96px; display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px; font-weight: 700; padding: 2px 7px 2px 6px; border-radius: 8px;
+  color: color-mix(in srgb, var(--c) 62%, #3e3237); background: color-mix(in srgb, var(--c) 15%, #fff); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cat::before { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--c); }
+.task.done .cat { opacity: .55; }
+.catsel { flex: none; max-width: 92px; border: 1px solid var(--line); border-radius: 12px; padding: 0 8px; font-size: 12px; background: #fff; color: var(--muted); outline: none; cursor: pointer; }
+.catsel.has { color: color-mix(in srgb, var(--c) 62%, #3e3237); background: color-mix(in srgb, var(--c) 13%, #fff); border-color: color-mix(in srgb, var(--c) 40%, #fff); font-weight: 700; }
+.catsel:focus { border-color: var(--accent); }
+.task.editing .catsel { height: 32px; }
 .dot { flex: none; width: 7px; height: 7px; border-radius: 50%; }
 .acts { display: flex; gap: 0; opacity: 0; transition: opacity .15s; }
 .task:hover .acts, .task:focus-within .acts { opacity: 1; }
