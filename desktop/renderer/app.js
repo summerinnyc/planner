@@ -1,5 +1,7 @@
 // Summer 데스크메이트: reads and writes the same Supabase rows as the planner (public.items).
-// Kinds it uses: tasks (no kind / "task"), exams (read only), "dday" and one "deskmate" row (memo, motto).
+// Kinds it uses: tasks (no kind / "task"), routines and 할 것 ("routine", "later"), exams (read only),
+// "dday" and one "deskmate" row (memo, motto). Task timers, routine logs and 할 것 checks are written
+// exactly the way the planner writes them, so both apps can be used side by side.
 (function () {
   "use strict";
   const CFG = window.PLANNER_CONFIG;
@@ -18,9 +20,10 @@
   function lsGet(k, def) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : def; } catch (e) { return def; } }
   function lsSet(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
 
-  const K = { items: "desk.items.v1", outbox: "desk.outbox.v1", pulled: "desk.pulled.v1", settings: "desk.psettings.v1", prefs: "desk.prefs.v1" };
+  const K = { items: "desk.items.v1", outbox: "desk.outbox.v1", pulled: "desk.pulled.v2", settings: "desk.psettings.v1", prefs: "desk.prefs.v1" };
   const DESK_ID = "deskmate";
-  const keep = (d) => d && !d.purged && (!d.kind || d.kind === "task" || d.kind === "exam" || d.kind === "dday" || d.kind === "deskmate");
+  const KINDS = ["task", "exam", "dday", "deskmate", "routine", "later"];
+  const keep = (d) => d && !d.purged && (!d.kind || KINDS.includes(d.kind));
 
   // ================= state =================
   let items = new Map(Object.entries(lsGet(K.items, {})));
@@ -111,7 +114,16 @@
       }
       const s = await sb.from("settings").select("data").maybeSingle();
       if (!s.error && s.data && s.data.data) {
-        const d = s.data.data, next = { dayStart: d.dayStart, categories: Array.isArray(d.categories) ? d.categories : [] };
+        const d = s.data.data, arr = (x) => (Array.isArray(x) ? x : []);
+        // only what the desk mate shows; it never writes the planner's settings
+        const next = {
+          dayStart: d.dayStart, categories: arr(d.categories), sort: d.sort || "datetime",
+          classes: arr(d.classes).filter((c) => c && c.id).map((c) => ({ id: String(c.id), name: String(c.name || ""), place: String(c.place || ""), categoryId: String(c.categoryId || ""),
+            slots: arr(c.slots).filter((x) => x && x.day >= 0 && x.day <= 6 && /^\d\d:\d\d$/.test(x.start) && /^\d\d:\d\d$/.test(x.end)).map((x) => ({ day: Number(x.day), start: x.start, end: x.end })) })),
+          terms: (arr(d.terms).length ? arr(d.terms) : d.term && (d.term.start || d.term.end) ? [{ id: "t1", start: d.term.start, end: d.term.end }] : [])
+            .filter((t) => t && t.id).map((t) => ({ start: /^\d{4}-\d\d-\d\d$/.test(t.start) ? t.start : "", end: /^\d{4}-\d\d-\d\d$/.test(t.end) ? t.end : "" })),
+          focus: d.focus && typeof d.focus.start === "number" ? { categoryId: String(d.focus.categoryId || ""), start: d.focus.start } : null,
+        };
         if (JSON.stringify(next) !== JSON.stringify(psettings)) { psettings = next; lsSet(K.settings, psettings); changed = true; }
       }
       lsSet(K.pulled, { uid, ts: since });
@@ -208,12 +220,6 @@
     const title = (raw.slice(0, m.index) + raw.slice(m.index + m[0].length)).replace(/\s+/g, " ").trim();
     return { time: pad(h % 24) + ":" + pad(min), title: title || raw.trim() };
   }
-  const cmpTask = (a, b) => {
-    const ka = (sortTime(a.time) || "99:99"), kb = (sortTime(b.time) || "99:99");
-    if (ka !== kb) return ka < kb ? -1 : 1;
-    const oa = typeof a.order === "number" ? a.order : a.createdAt || 0, ob = typeof b.order === "number" ? b.order : b.createdAt || 0;
-    return oa - ob;
-  };
   function upcoming() {
     const t = today();
     const dd = all((d) => d.kind === "dday" && d.date && d.date >= t).map((d) => Object.assign({ src: "dday" }, d));
@@ -252,11 +258,309 @@
   }
   $("#chips").addEventListener("click", (e) => { const b = e.target.closest("[data-go]"); if (b) showTab(b.dataset.go); });
 
+  // ---- the planner's helpers, same rules (index.html) ----
+  const toMin = (t) => { const [h, m] = t.split(":").map(Number); return h * 60 + m; };
+  const dayMin = (t) => { const [h, m] = t.split(":").map(Number); return (h < dayStartH() ? h + 24 : h) * 60 + m; };
+  const nowDayMin = () => { const n = new Date(); return (n.getHours() < dayStartH() ? n.getHours() + 24 : n.getHours()) * 60 + n.getMinutes(); };
+  const weekStart = (s) => { const d = parse(s); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return ymd(d); };
+  const monthEnd = (y, m) => ymd(new Date(y, m, 0));
+  const shortD = (d) => Number(d.slice(5, 7)) + "/" + Number(d.slice(8, 10));
+  const dayOf = (ts) => ymd(new Date(ts - dayStartH() * 3600000));
+  const fmtDur = (ms) => { const s = Math.max(0, Math.floor(ms / 1000)), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60; return h ? h + ":" + pad(m) + ":" + pad(x) : m + ":" + pad(x); };
+  const fmtMin = (ms) => { const m = Math.round(ms / 60000); if (m < 1) return "1분 미만"; return m >= 60 ? Math.floor(m / 60) + "시간" + (m % 60 ? " " + (m % 60) + "분" : "") : m + "분"; };
+  const validTerms = () => (psettings.terms || []).filter((t) => t.start || t.end);
+  const inTerm = (d) => { const ts = validTerms(); return !ts.length || ts.some((t) => (!t.start || d >= t.start) && (!t.end || d <= t.end)); };
+  function whenTs(it) {
+    if (!it.date || !it.time) return null;
+    const [y, m, d] = it.date.split("-").map(Number), [hh, mm] = it.time.split(":").map(Number);
+    return new Date(y, m - 1, d + (isEarly(it.time) ? 1 : 0), hh, mm).getTime();
+  }
+  // planner sort setting: 날짜·시간순 / 마감 임박순 / 등록순 / 직접 정렬
+  const ord = (it) => (typeof it.order === "number" ? it.order : it.createdAt || 0);
+  const cmpTask = (a, b) => {
+    const s = psettings.sort;
+    if (s === "created") return (a.createdAt || 0) - (b.createdAt || 0);
+    if (s === "manual") return ord(a) - ord(b);
+    if (s === "due") { const x = a.due || "9999-12-31", y = b.due || "9999-12-31"; if (x !== y) return x < y ? -1 : 1; }
+    const ka = (a.date || "9999-12-31") + " " + (sortTime(a.time) || "99:99"), kb = (b.date || "9999-12-31") + " " + (sortTime(b.time) || "99:99");
+    if (ka !== kb) return ka < kb ? -1 : 1;
+    return (a.createdAt || 0) - (b.createdAt || 0);
+  };
+  const doneOn = (it) => (it.doneAt ? dayOf(it.doneAt) : "");
+  // last night's 24:00+ to-dos (e.g. 27:00) stay in today until a few hours after their time
+  const tonight = (i, t) => i.date === addDays(t, -1) && i.time && i.time >= "24:00" && Date.now() < whenTs(i) + 3 * 3600000;
+  function buckets(d) {
+    const t = today(), list = all(isTask);
+    if (d !== t) return { late: [], open: list.filter((i) => !i.done && i.date === d).sort(cmpTask), done: list.filter((i) => i.done && i.date === d).sort((a, b) => (a.doneAt || 0) - (b.doneAt || 0)) };
+    return {
+      late: list.filter((i) => !i.done && i.date && i.date < t && !tonight(i, t)).sort(cmpTask),
+      open: list.filter((i) => !i.done && (i.date === t || tonight(i, t))).sort(cmpTask),
+      done: list.filter((i) => i.done && doneOn(i) === t).sort((a, b) => (a.doneAt || 0) - (b.doneAt || 0)),
+    };
+  }
+  function dueChip(it) {
+    if (!it.due) return "";
+    if (it.done) return '<span class="due">마감 ' + shortD(it.due) + "</span>";
+    const n = diffDays(it.due, today());
+    if (n < 0) return '<span class="due alert">마감 ' + -n + "일 지남</span>";
+    if (n === 0) return '<span class="due alert">오늘 마감</span>';
+    if (n === 1) return '<span class="due alert">내일 마감</span>';
+    return '<span class="due">마감 D-' + n + "</span>";
+  }
+
+  // ---- 수업 (timetable from the planner's settings) ----
+  function classesOn(d) {
+    if (!inTerm(d)) return [];
+    const wd = parse(d).getDay(), out = [];
+    for (const c of psettings.classes || []) for (const sl of c.slots) if (sl.day === wd) out.push({ c, sl });
+    return out.sort((a, b) => (a.sl.start < b.sl.start ? -1 : 1));
+  }
+  const courseColor = (c) => { const cat = catOf(c); return cat && /^#[0-9a-fA-F]{6}$/.test(cat.color) ? cat.color : "#d6d6d6"; };
+  function drawClasses() {
+    const d = shownDay(), list = classesOn(d), el = $("#classes");
+    el.hidden = !list.length;
+    if (!list.length) return;
+    const nowM = nowDayMin(), isT = d === today();
+    el.innerHTML = '<div class="sechead"><b>' + (isT ? "오늘 수업" : "수업") + "</b><span>" + list.length + "</span></div>" +
+      '<div class="cls">' + list.map(({ c, sl }) => {
+        const st = isT ? (toMin(sl.end) < nowM ? " past" : toMin(sl.start) <= nowM ? " now" : "") : "";
+        return '<span class="cl' + st + '" style="--c:' + courseColor(c) + '"><b>' + sl.start + "</b>" + esc(c.name || "수업") + (c.place ? '<small> · ' + esc(c.place) + "</small>" : "") + "</span>";
+      }).join("") + "</div>";
+  }
+
+  // ---- 루틴 (kind "routine": log[day] = "full" | "min") ----
+  const ANCHORS = [
+    { k: "wake", name: "일어나서", from: 4, to: 10 }, { k: "leave", name: "나가기 전", from: 6, to: 12 },
+    { k: "lunch", name: "점심 먹고", from: 11, to: 15 }, { k: "desk", name: "책상에 앉으면", from: 9, to: 24 },
+    { k: "afterclass", name: "수업 끝나고", from: 12, to: 20 }, { k: "evening", name: "저녁에", from: 17, to: 23 },
+    { k: "bed", name: "자기 전", from: 21, to: 28 }, { k: "time", name: "시간 정해서" },
+  ];
+  function anchorOrder(r) {
+    if (r.anchor === "time" && r.time) return toMin(r.time);
+    const a = ANCHORS.find((x) => x.k === r.anchor) || ANCHORS[3];
+    return a.from * 60;
+  }
+  const anchorLabel = (r) => (r.anchor === "time" ? r.time || "시간 미정" : (ANCHORS.find((x) => x.k === r.anchor) || {}).name || "");
+  const routines = () => all((d) => d.kind === "routine").sort((a, b) => anchorOrder(a) - anchorOrder(b) || (a.createdAt || 0) - (b.createdAt || 0));
+  function scheduledOn(r, d) {
+    if (r.paused) return false;
+    if (!(r.days || [0, 1, 2, 3, 4, 5, 6]).includes(parse(d).getDay())) return false;
+    if (r.season === "term") return inTerm(d);
+    if (r.season === "break") return validTerms().length > 0 && !inTerm(d);
+    return true;
+  }
+  const doneOnDay = (r, d) => (r.log || {})[d] || "";
+  function isNow(r) {
+    const now = new Date(), h = now.getHours() + (now.getHours() < dayStartH() ? 24 : 0), m = nowDayMin();
+    if (r.anchor === "time") { if (!r.time) return false; const t = dayMin(r.time); return m >= t - 30 && m <= t + 90; }
+    const a = ANCHORS.find((x) => x.k === r.anchor); return !!a && h >= a.from && h < a.to;
+  }
+  function setRoutineDone(id, d, val) {
+    const r = items.get(id); if (!r) return;
+    const log = Object.assign({}, r.log || {});
+    if (val) log[d] = val; else delete log[d];
+    const keys = Object.keys(log).sort(); while (keys.length > 400) delete log[keys.shift()];
+    commit(id, Object.assign({}, r, { log }));
+  }
+  function drawRoutines() {
+    const t = today(), el = $("#routines");
+    const list = shownDay() === t ? routines().filter((r) => scheduledOn(r, t)) : [];
+    el.hidden = !list.length;
+    if (!list.length) return;
+    const done = list.filter((r) => doneOnDay(r, t)).length;
+    const firstNow = list.find((r) => !doneOnDay(r, t) && isNow(r));
+    el.innerHTML = '<div class="sechead"><b>오늘 루틴</b><span>' + done + " / " + list.length + "</span></div>" +
+      '<ul class="mini-list">' + list.map((r) => {
+        const st = doneOnDay(r, t), now = firstNow && firstNow.id === r.id;
+        return '<li class="mi' + (st ? " " + st : "") + (now ? " now" : "") + '" data-rt="' + esc(r.id) + '">' +
+          '<button type="button" class="check" data-rc="full" aria-label="' + esc(r.title) + (st === "full" ? " 체크 해제" : " 했음") + '">' + CHECK + "</button>" +
+          '<span class="mt"><span class="ttl">' + esc(r.title) + '</span><small>' + (now ? '<em>지금</em>' : "") + esc(anchorLabel(r)) + (r.min ? " · 최소: " + esc(r.min) : "") + "</small></span>" +
+          (r.min ? '<button type="button" class="minbtn" data-rc="min" aria-pressed="' + (st === "min") + '">최소만</button>' : "") + "</li>";
+      }).join("") + "</ul>" + (done === list.length ? '<p class="alldone">오늘 루틴 다 했어요 ✓</p>' : "");
+  }
+  $("#routines").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-rc]"); if (!b) return;
+    const id = b.closest("[data-rt]").dataset.rt, t = today(), r = items.get(id); if (!r) return;
+    const cur = (r.log || {})[t] || "";
+    if (b.dataset.rc === "full") { setRoutineDone(id, t, cur === "full" ? "" : "full"); if (cur !== "full") bounce(); }
+    else setRoutineDone(id, t, cur === "min" ? "" : "min");
+    render();
+  });
+
+  // ---- 할 것 (kind "later": something to do within a period) ----
+  function termRange(t, which) {
+    const ts = validTerms().filter((x) => x.start && x.end).sort((a, b) => a.start.localeCompare(b.start));
+    if (!ts.length) return null;
+    const cur = ts.find((x) => t >= x.start && t <= x.end), next = ts.find((x) => x.start > t);
+    if (which === "term") { const x = cur || next; return x ? { start: x.start, end: x.end } : null; }
+    if (cur) { const after = ts.find((x) => x.start > cur.end); return { start: addDays(cur.end, 1), end: after ? addDays(after.start, -1) : "" }; }
+    const prev = ts.filter((x) => x.end < t).pop();
+    return { start: prev ? addDays(prev.end, 1) : t, end: next ? addDays(next.start, -1) : "" };
+  }
+  function laterRange(x) {
+    const p = x.period || {};
+    if ((p.type === "break" || p.type === "term") && !p.start && !p.end) {
+      const r = termRange(dayOf(x.createdAt || Date.now()), p.type) || termRange(today(), p.type);
+      if (r) return r;
+    }
+    return { start: p.start || "", end: p.end || "" };
+  }
+  function laterState(x, t) {
+    t = t || today();
+    const r = laterRange(x);
+    if (!r.start && !r.end) return "someday";
+    if (r.end && r.end < t) return "late";
+    if (r.start && r.start > t) return "soon";
+    return "now";
+  }
+  function periodLabel(p) {
+    if (!p) return "언젠가";
+    const t = today();
+    if (p.type === "week" && p.start) { const ws = weekStart(t); return p.start === ws ? "이번 주" : p.start === addDays(ws, 7) ? "다음 주" : shortD(p.start) + " 주"; }
+    if (p.type === "month" && p.start && p.end && p.start.slice(0, 7) === t.slice(0, 7) && p.start.slice(8) === "01" && p.end === monthEnd(Number(t.slice(0, 4)), Number(t.slice(5, 7)))) return "이번 달";
+    if (p.label) return p.label;
+    if (p.start && p.end) return (p.start === t ? "" : shortD(p.start)) + "~" + shortD(p.end);
+    return p.end ? "~" + shortD(p.end) : p.start ? shortD(p.start) + "~" : "언젠가";
+  }
+  function laterTag(x) {
+    const st = laterState(x), r = laterRange(x), lbl = esc(periodLabel(x.period));
+    if (st === "late") return '<span class="due alert">' + lbl + " · 기간 지남</span>";
+    if (st === "now" && r.end) { const n = diffDays(r.end, today()); if (n <= 7) return '<span class="due' + (n <= 1 ? " alert" : "") + '">' + lbl + " · " + (n === 0 ? "오늘까지" : "D-" + n) + "</span>"; }
+    return '<span class="due">' + lbl + "</span>";
+  }
+  let laterOpen = false;
+  function drawLater() {
+    const t = today(), el = $("#later");
+    const byCreated = (a, b) => (a.createdAt || 0) - (b.createdAt || 0);
+    const laterSort = (a, b) => { const ra = laterRange(a), rb = laterRange(b); return (ra.end || "9999").localeCompare(rb.end || "9999") || (ra.start || "").localeCompare(rb.start || "") || byCreated(a, b); };
+    const late = (x) => (laterState(x, t) === "late" ? 0 : 1);
+    const l = shownDay() === t ? all((d) => d.kind === "later" && !d.done).filter((x) => { const s = laterState(x, t); return s === "now" || s === "late"; }).sort((a, b) => late(a) - late(b) || laterSort(a, b)) : [];
+    el.hidden = !l.length;
+    if (!l.length) return;
+    const show = laterOpen ? l : l.slice(0, 3);
+    el.innerHTML = '<div class="sechead"><b>기간 안에 할 것</b><span>' + l.length + "</span></div>" +
+      '<ul class="mini-list">' + show.map((x) => '<li class="mi" data-lt="' + esc(x.id) + '"><button type="button" class="check" data-ltp="chk" aria-label="' + esc(x.title) + ' 완료">' + CHECK + '</button><span class="mt"><span class="ttl">' + esc(x.title) + "</span></span>" + laterTag(x) + "</li>").join("") + "</ul>" +
+      (l.length > 3 ? '<button type="button" class="more" data-ltp="more">' + (laterOpen ? "접기" : "+" + (l.length - 3) + "개 더") + "</button>" : "");
+  }
+  $("#later").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-ltp]"); if (!b) return;
+    if (b.dataset.ltp === "more") { laterOpen = !laterOpen; drawLater(); return; }
+    const id = b.closest("[data-lt]").dataset.lt, x = items.get(id); if (!x) return;
+    commit(id, Object.assign({}, x, { done: true, doneAt: Date.now() }));
+    bounce();
+    toast("완료", "되돌리기", () => { commit(id, Object.assign({}, items.get(id) || x, { done: false, doneAt: null })); render(); });
+    render();
+  });
+
+  // ---- task timer (same fields as the planner: timerStart, timerActive, spent, sessions) ----
+  function activeItem() {
+    let best = null;
+    for (const [id, d] of items) {
+      if (d.deleted || d.done || !(d.timerActive || d.timerStart)) continue;
+      const k = d.timerStart || d.timerActiveAt || 0;
+      if (!best || k > best.k) best = Object.assign({ id, k }, d);
+    }
+    return best;
+  }
+  const elapsed = (it) => (it.spent || 0) + (it.timerStart ? Math.max(0, Date.now() - it.timerStart) : 0);
+  function closeRun(d, now) {
+    if (!d.timerStart) return {};
+    const sessions = (Array.isArray(d.sessions) ? d.sessions : []).concat([{ s: d.timerStart, e: now }]).slice(-400);
+    return { spent: (d.spent || 0) + now - d.timerStart, timerStart: null, sessions };
+  }
+  function startTimer(id) {
+    if (psettings.focus) { toast("플래너에서 과목 집중 타이머가 돌아가고 있어요. 그걸 먼저 멈춰 주세요"); return; }
+    const now = Date.now();
+    for (const [oid, d] of items) {
+      if (oid === id || !(d.timerStart || d.timerActive)) continue;
+      commit(oid, Object.assign({}, d, closeRun(d, now), { timerStart: null, timerActive: false }));
+    }
+    commit(id, Object.assign({}, items.get(id), { timerStart: now, timerActive: true, timerActiveAt: now }));
+  }
+  const pauseTimer = (id) => { const d = items.get(id); if (d && d.timerStart) commit(id, Object.assign({}, d, closeRun(d, Date.now()))); };
+  const stopTimer = (id) => { const d = items.get(id); if (d) commit(id, Object.assign({}, d, closeRun(d, Date.now()), { timerStart: null, timerActive: false })); };
+  function finishTimer(id) {
+    const d = items.get(id); if (!d) return;
+    const now = Date.now(), run = closeRun(d, now), spent = run.spent != null ? run.spent : d.spent || 0;
+    commit(id, Object.assign({}, d, run, { timerStart: null, timerActive: false, done: true, doneAt: now }));
+    bounce();
+    toast("완료 · " + fmtMin(spent));
+  }
+  function drawTimer() {
+    const a = activeItem(), el = $("#timerbar");
+    el.hidden = !a;
+    if (!a) return;
+    const goal = a.timerGoal ? a.timerGoal * 60000 : 0, ms = elapsed(a);
+    el.classList.toggle("paused", !a.timerStart);
+    el.innerHTML = '<div class="tb-top"><span class="tb-st">' + (a.timerStart ? "집중하는 중" : "잠깐 멈춤") + '</span><span class="tb-title">' + esc(a.title || "") + "</span></div>" +
+      '<div class="tb-row"><b class="tb-time" data-elapsed="' + esc(a.id) + '">' + fmtDur(ms) + "</b>" +
+      (goal ? '<span class="tb-goal">/ 목표 ' + a.timerGoal + "분</span>" : "") +
+      '<span class="tb-btns"><button type="button" class="btn soft sm" data-tb="' + (a.timerStart ? "pause" : "resume") + '">' + (a.timerStart ? "멈춤" : "계속") + "</button>" +
+      '<button type="button" class="btn primary sm" data-tb="finish">완료</button><button type="button" class="ic" data-tb="stop" title="타이머 끄기" aria-label="타이머 끄기">' + I_X + "</button></span></div>" +
+      (goal ? '<div class="bar"><i data-goalbar="' + esc(a.id) + '" style="width:' + Math.min(100, Math.round((ms / goal) * 100)) + '%"></i></div>' : "");
+  }
+  $("#timerbar").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-tb]"), a = activeItem(); if (!b || !a) return;
+    const k = b.dataset.tb;
+    if (k === "pause") pauseTimer(a.id);
+    else if (k === "resume") startTimer(a.id);
+    else if (k === "finish") finishTimer(a.id);
+    else if (k === "stop") stopTimer(a.id);
+    render();
+  });
+  // tick the running clock without redrawing everything
+  setInterval(() => {
+    const a = activeItem(); if (!a || !a.timerStart) return;
+    const ms = elapsed(a);
+    $$('[data-elapsed="' + CSS.escape(a.id) + '"]').forEach((x) => { x.textContent = fmtDur(ms); });
+    const g = $('[data-goalbar="' + CSS.escape(a.id) + '"]'); if (g && a.timerGoal) g.style.width = Math.min(100, Math.round((ms / (a.timerGoal * 60000)) * 100)) + "%";
+  }, 1000);
+
+  // ---- 할 일 list ----
   const CHECK = '<svg viewBox="0 0 24 24"><path d="M5.5 12.5l4 4 9-9"/></svg>';
   const I_TMR = '<svg viewBox="0 0 24 24"><path d="M6 7l5 5-5 5M13 7l5 5-5 5"/></svg>';
   const I_EDIT = '<svg viewBox="0 0 24 24"><path d="M15 5l4 4L9 19H5v-4z"/></svg>';
   const I_DEL = '<svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V4.5h4V7M7 7l1 12.5h8L17 7"/></svg>';
+  const I_PLAY = '<svg viewBox="0 0 24 24"><path d="M8 5.5v13l10-6.5z"/></svg>';
+  const I_TODAY = '<svg viewBox="0 0 24 24"><rect x="4" y="5.5" width="16" height="14.5" rx="3"/><path d="M4 10h16M12 13v4M10 15h4"/></svg>';
+  const I_X = '<svg viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17"/></svg>';
+  const REMIND = [["", "알림 없음"], ["0", "정각 알림"], ["5", "5분 전"], ["10", "10분 전"], ["30", "30분 전"], ["60", "1시간 전"], ["1440", "하루 전"]];
+  const GOALS = [["", "목표 없음"], ["25", "25분"], ["50", "50분"], ["90", "90분"]];
+  const bounce = () => { const m = $("#mascot"); m.classList.remove("bounce"); void m.offsetWidth; m.classList.add("bounce"); };
   let editing = null;
+  function taskRow(x, late) {
+    if (editing === x.id) {
+      const opt = (list, v) => list.map(([k, l]) => '<option value="' + k + '"' + (k === v ? " selected" : "") + ">" + l + "</option>").join("");
+      return '<li class="task editing" data-id="' + esc(x.id) + '"><div class="ed">' +
+        '<input class="edit" data-edit value="' + esc((x.time ? x.time + " " : "") + (x.title || "")) + '" maxlength="200" aria-label="할 일">' +
+        '<div class="ed-row">' +
+        (cats().length ? '<select class="catsel" data-ef="categoryId" aria-label="과목">' + catOptions(x.categoryId || "") + "</select>" : "") +
+        '<select class="catsel" data-ef="remind" aria-label="알림">' + opt(REMIND, x.remind == null ? "" : String(x.remind)) + "</select>" +
+        '<select class="catsel" data-ef="timerGoal" aria-label="타이머 목표">' + opt(GOALS, x.timerGoal ? String(x.timerGoal) : "") + "</select>" +
+        '<label class="duein">마감<input type="date" data-ef="due" value="' + esc(x.due || "") + '"></label></div>' +
+        '<textarea data-ef="note" rows="2" maxlength="2000" placeholder="메모">' + esc(x.note || "") + "</textarea>" +
+        '<div class="ed-row end"><button type="button" class="btn soft sm" data-act="cancel">취소</button><button type="button" class="btn primary sm" data-act="save">저장</button></div>' +
+        "</div></li>";
+    }
+    const active = !x.done && (x.timerActive || x.timerStart);
+    const spent = elapsed(x);
+    const meta = dueChip(x) + (late && x.date ? '<span class="due">' + shortD(x.date) + "</span>" : "") +
+      (active ? '<span class="due run" data-elapsed="' + esc(x.id) + '">' + fmtDur(spent) + "</span>" : spent >= 60000 ? '<span class="due">⏱ ' + fmtMin(spent) + "</span>" : "") +
+      (x.remind != null && x.time && !x.done ? '<span class="bell" title="알림 켜짐">🔔</span>' : "");
+    const note = (x.note || "").trim();
+    return '<li class="task' + (x.done ? " done" : "") + (active ? " active" : "") + '" data-id="' + esc(x.id) + '">' +
+      '<button type="button" class="check" data-act="toggle" aria-label="' + (x.done ? "완료 취소" : "완료") + '">' + CHECK + "</button>" +
+      (x.time && !x.done ? '<span class="tm">' + esc(x.time) + "</span>" : "") +
+      '<span class="tt"><span class="ttl">' + esc(x.title || "(제목 없음)") + "</span>" +
+      (meta || note ? '<span class="tmeta">' + meta + (note ? '<span class="note" title="' + esc(note) + '">' + esc(note.split("\n")[0]) + "</span>" : "") + "</span>" : "") + "</span>" +
+      catTag(x) +
+      '<span class="acts">' +
+      (x.done ? "" : '<button type="button" class="ic" data-act="timer" title="타이머" aria-label="타이머">' + I_PLAY + "</button>") +
+      (late ? '<button type="button" class="ic" data-act="today" title="오늘로" aria-label="오늘로">' + I_TODAY + "</button>"
+        : x.done ? "" : '<button type="button" class="ic" data-act="tmr" title="다음 날로" aria-label="다음 날로">' + I_TMR + "</button>") +
+      '<button type="button" class="ic" data-act="edit" title="고치기" aria-label="고치기">' + I_EDIT + "</button>" +
+      '<button type="button" class="ic" data-act="del" title="지우기" aria-label="지우기">' + I_DEL + "</button></span></li>";
+  }
   function drawTodo() {
     const t = today(), d = shownDay(), dt = parse(d);
     $("#dayLabel").textContent = (dt.getMonth() + 1) + "월 " + dt.getDate() + "일 (" + WD[dt.getDay()] + ")";
@@ -264,77 +568,73 @@
     const badge = $("#todayBadge");
     badge.hidden = Math.abs(rel) > 1;
     badge.textContent = rel === 0 ? "오늘" : rel === 1 ? "내일" : "어제";
-    const list = all(isTask).filter((x) => x.date === d);
-    const open = list.filter((x) => !x.done).sort(cmpTask);
-    const done = list.filter((x) => x.done).sort((a, b) => (a.doneAt || 0) - (b.doneAt || 0));
-    const n = list.length, k = done.length;
+    const b = buckets(d);
+    const n = b.open.length + b.done.length, k = b.done.length;
     $("#progTxt").textContent = n ? n + "개 중 " + k + "개 완료" : "할 일을 적어 보세요";
     $("#progBar").style.width = n ? Math.round((k / n) * 100) + "%" : "0";
-    const row = (x) => {
-      if (editing === x.id) return '<li class="task editing" data-id="' + esc(x.id) + '"><input class="edit" data-edit value="' + esc((x.time ? x.time + " " : "") + (x.title || "")) + '" maxlength="200">' +
-        (cats().length ? '<select class="catsel" data-editcat aria-label="과목">' + catOptions(x.categoryId || "") + "</select>" : "") + "</li>";
-      return '<li class="task' + (x.done ? " done" : "") + '" data-id="' + esc(x.id) + '">' +
-        '<button type="button" class="check" data-act="toggle" aria-label="' + (x.done ? "완료 취소" : "완료") + '">' + CHECK + "</button>" +
-        (x.time && !x.done ? '<span class="tm">' + esc(x.time) + "</span>" : "") +
-        '<span class="ttl">' + esc(x.title || "(제목 없음)") + "</span>" +
-        catTag(x) +
-        '<span class="acts">' +
-        (x.done ? "" : '<button type="button" class="ic" data-act="tmr" title="다음 날로" aria-label="다음 날로">' + I_TMR + "</button>") +
-        '<button type="button" class="ic" data-act="edit" title="고치기" aria-label="고치기">' + I_EDIT + "</button>" +
-        '<button type="button" class="ic" data-act="del" title="지우기" aria-label="지우기">' + I_DEL + "</button></span></li>";
-    };
-    $("#tasks").innerHTML = n ? open.concat(done).map(row).join("") : '<li class="emptymsg">' + (rel === 0 ? "오늘은 아직 할 일이 없어요" : "이 날은 할 일이 없어요") + "</li>";
+    let h = "";
+    if (b.late.length) h += '<li class="grp late">지난 일 ' + b.late.length + "</li>" + b.late.map((x) => taskRow(x, true)).join("") + (b.open.length || b.done.length ? '<li class="grp">' + (rel === 0 ? "오늘" : "") + "</li>" : "");
+    h += b.open.concat(b.done).map((x) => taskRow(x, false)).join("");
+    if (!h) h = '<li class="emptymsg">' + (rel === 0 ? "오늘은 아직 할 일이 없어요" : "이 날은 할 일이 없어요") + "</li>";
+    $("#tasks").innerHTML = h;
     const inp = $("[data-edit]");
-    if (inp && document.activeElement !== inp && !(document.activeElement && document.activeElement.matches("[data-editcat]"))) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
-    drawAddCat();
+    if (inp && !(document.activeElement && document.activeElement.closest(".task.editing"))) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
     const motto = $("#motto");
     if (document.activeElement !== motto) motto.value = deskRow().motto || "";
+    drawAddCat();
+    drawTimer(); drawClasses(); drawRoutines(); drawLater();
   }
   $("#tasks").addEventListener("click", (e) => {
     const b = e.target.closest("[data-act]"); if (!b) return;
     const id = b.closest("[data-id]").dataset.id, cur = items.get(id); if (!cur) return;
     const act = b.dataset.act;
     if (act === "toggle") {
-      const done = !cur.done;
-      commit(id, Object.assign({}, cur, { done, doneAt: done ? Date.now() : null }));
-      if (done) { const m = $("#mascot"); m.classList.remove("bounce"); void m.offsetWidth; m.classList.add("bounce"); }
-    } else if (act === "tmr") {
+      const done = !cur.done, now = Date.now(), next = Object.assign({}, cur);
+      if (done && next.timerStart) Object.assign(next, closeRun(next, now));
+      if (done) next.timerActive = false;
+      next.done = done; next.doneAt = done ? now : null;
+      commit(id, next);
+      if (done) bounce();
+    } else if (act === "timer") {
+      if (cur.timerStart) pauseTimer(id); else startTimer(id);
+    } else if (act === "tmr" || act === "today") {
       const prev = cur.date;
-      commit(id, Object.assign({}, cur, { date: addDays(shownDay(), 1) }));
-      toast("다음 날로 옮겼어요", "되돌리기", () => { const c = items.get(id); if (c) { commit(id, Object.assign({}, c, { date: prev })); render(); } });
+      commit(id, Object.assign({}, cur, { date: act === "today" ? today() : addDays(shownDay(), 1) }));
+      toast(act === "today" ? "오늘로 옮겼어요" : "다음 날로 옮겼어요", "되돌리기", () => { const c = items.get(id); if (c) { commit(id, Object.assign({}, c, { date: prev })); render(); } });
     } else if (act === "edit") { editing = id; }
+    else if (act === "save") { finishEdit(true); return; }
+    else if (act === "cancel") { finishEdit(false); return; }
     else if (act === "del") {
-      commit(id, Object.assign({}, cur, { deleted: true }));
+      const next = Object.assign({}, cur, closeRun(cur, Date.now()), { deleted: true });
+      if (cur.timerActive || cur.timerStart) next.timerActive = false;
+      commit(id, next);
       toast("지웠어요 (플래너 휴지통)", "되돌리기", () => { const c = items.get(id); if (c) { commit(id, Object.assign({}, c, { deleted: false })); render(); } });
     }
     render();
   });
   function finishEdit(save) {
-    const inp = $("[data-edit]"), cs = $("[data-editcat]"); const id = editing; editing = null;
-    if (save && inp && id && items.get(id)) {
-      const raw = inp.value.trim();
+    const row = $(".task.editing"), id = editing; editing = null;
+    if (save && row && id && items.get(id)) {
+      const raw = row.querySelector("[data-edit]").value.trim(), cur = items.get(id);
       if (raw) {
-        const p = parseTime(raw), cur = items.get(id);
-        const patch = { title: p ? p.title : raw, time: p ? p.time : "", remind: p ? (cur.remind == null ? 0 : cur.remind) : null };
-        if (cs) patch.categoryId = cs.value || null;
+        const p = parseTime(raw), f = (k) => row.querySelector('[data-ef="' + k + '"]');
+        const patch = { title: p ? p.title : raw, time: p ? p.time : "" };
+        if (f("categoryId")) patch.categoryId = f("categoryId").value || null;
+        const rv = f("remind").value;
+        patch.remind = !patch.time ? null : rv === "" ? null : Number(rv);
+        patch.timerGoal = f("timerGoal").value ? Number(f("timerGoal").value) : null;
+        patch.due = f("due").value || "";
+        patch.note = f("note").value;
         commit(id, Object.assign({}, cur, patch));
       }
     }
     render();
   }
   $("#tasks").addEventListener("keydown", (e) => {
-    if (!e.target.matches("[data-edit], [data-editcat]")) return;
-    if (e.key === "Enter") { e.preventDefault(); finishEdit(true); }
+    if (!e.target.closest(".task.editing")) return;
+    if (e.key === "Enter" && e.target.matches("[data-edit]")) { e.preventDefault(); finishEdit(true); }
     else if (e.key === "Escape") finishEdit(false);
   });
-  // leaving the row (not just moving between the text box and the 과목 list) saves
-  $("#tasks").addEventListener("focusout", (e) => {
-    if (!editing || !e.target.matches("[data-edit], [data-editcat]")) return;
-    const li = e.target.closest("li");
-    if (e.relatedTarget && li && li.contains(e.relatedTarget)) return;
-    finishEdit(true);
-  });
-  $("#tasks").addEventListener("change", (e) => { if (e.target.matches("[data-editcat]")) { const i = $("[data-edit]"); if (i) i.focus(); } });
   // 과목 for new to-dos: remembers the last one picked
   function drawAddCat() {
     const s = $("#addCat"), list = cats();
@@ -361,6 +661,39 @@
     $("#addTitle").value = "";
     render();
   });
+
+  // ---- desktop reminders: same rules as the planner's (task remind, routine time) ----
+  let fired = lsGet("desk.fired.v1", {});
+  function notify(head, body) {
+    if (prefs.notify === false) return;
+    try { new Notification(head, { body: body || "", silent: false }); } catch (e) {}
+    toast(head + (body ? " · " + body : ""));
+  }
+  function checkReminders() {
+    if (!uid) return;
+    const now = Date.now();
+    const fire = (key, head, body) => { if (fired[key]) return; fired[key] = now; lsSet("desk.fired.v1", fired); notify(head, body); };
+    for (const [id, d] of items) {
+      if (!isTask(d) || d.done || d.deleted || d.remind == null) continue;
+      const w = whenTs(d); if (w == null) continue;
+      const at = w - d.remind * 60000;
+      if (now < at || now - at > 10 * 60000) continue;  // the planner pops these too; only nudge when it's due now
+      fire(id + "|" + at, d.remind ? (REMIND.find(([k]) => k === String(d.remind)) || ["", ""])[1] + " 알림" : "지금 할 일", (d.title || "") + " · " + d.time);
+    }
+    const td = today(), nm = nowDayMin();
+    for (const r of routines()) {
+      if (r.anchor !== "time" || !r.time || !scheduledOn(r, td) || doneOnDay(r, td)) continue;
+      const tm = dayMin(r.time); if (nm < tm || nm - tm > 10) continue;
+      fire("rt|" + r.id + "|" + td, "루틴 시간이에요", r.title + (r.min ? " (최소: " + r.min + ")" : ""));
+    }
+    const a = activeItem();
+    if (a && a.timerStart && a.timerGoal && elapsed(a) >= a.timerGoal * 60000) fire(a.id + "|goal|" + a.timerGoal + "|" + a.timerStart, "목표 " + a.timerGoal + "분 끝", a.title || "");
+    const cutoff = now - 3 * 86400000;
+    let pruned = false;
+    for (const k of Object.keys(fired)) if (fired[k] < cutoff) { delete fired[k]; pruned = true; }
+    if (pruned) lsSet("desk.fired.v1", fired);
+  }
+  setInterval(checkReminders, 15000);
   $("#prevDay").onclick = () => { sel = addDays(shownDay(), -1); if (sel === today()) sel = null; render(); };
   $("#nextDay").onclick = () => { sel = addDays(shownDay(), 1); if (sel === today()) sel = null; render(); };
   $("#goToday").onclick = () => { sel = null; render(); };
@@ -396,8 +729,10 @@
     $("#cal").innerHTML = h;
     const sd = parse(calSel);
     $("#calDayLabel").textContent = (sd.getMonth() + 1) + "월 " + sd.getDate() + "일 (" + WD[sd.getDay()] + ")";
-    const rows = marks.filter((x) => x.date === calSel).map((x) => '<li><span class="tag">' + esc(x.kind === "dday" ? "D-day" : EXAM[x.examType] || "시험") + '</span><span class="nm">' + esc(x.title || "") + "</span>" + catTag(x) + (x.time ? '<span class="muted sm">' + esc(x.time) + "</span>" : "") + "</li>")
-      .concat(tasks.filter((x) => x.date === calSel).sort(cmpTask).map((x) => '<li class="' + (x.done ? "done" : "") + '"><span class="tag pink">' + (x.done ? "완료" : x.time ? esc(x.time) : "할 일") + '</span><span class="nm">' + esc(x.title || "") + "</span>" + catTag(x) + "</li>"));
+    const clsRows = classesOn(calSel).map(({ c, sl }) => '<li><span class="tag cls" style="--c:' + courseColor(c) + '">' + sl.start + '</span><span class="nm">' + esc(c.name || "수업") + "</span>" + (c.place ? '<span class="muted sm">' + esc(c.place) + "</span>" : "") + "</li>");
+    const dueRows = tasks.filter((x) => !x.done && x.due === calSel && x.date !== calSel).map((x) => '<li><span class="tag due">마감</span><span class="nm">' + esc(x.title || "") + "</span>" + catTag(x) + "</li>");
+    const rows = clsRows.concat(dueRows).concat(marks.filter((x) => x.date === calSel).map((x) => '<li><span class="tag">' + esc(x.kind === "dday" ? "D-day" : EXAM[x.examType] || "시험") + '</span><span class="nm">' + esc(x.title || "") + "</span>" + catTag(x) + (x.time ? '<span class="muted sm">' + esc(x.time) + "</span>" : "") + "</li>")
+      .concat(tasks.filter((x) => x.date === calSel).sort(cmpTask).map((x) => '<li class="' + (x.done ? "done" : "") + '"><span class="tag pink">' + (x.done ? "완료" : x.time ? esc(x.time) : "할 일") + '</span><span class="nm">' + esc(x.title || "") + "</span>" + catTag(x) + "</li>")));
     $("#calList").innerHTML = rows.length ? rows.join("") : '<li class="emptymsg" style="justify-content:center">일정이 없어요</li>';
   }
   $("#cal").addEventListener("click", (e) => { const b = e.target.closest("[data-day]"); if (!b) return; calSel = b.dataset.day; drawCal(); });
@@ -517,6 +852,7 @@
   async function drawSettings() {
     $$("#themes button").forEach((b) => b.classList.toggle("on", b.dataset.theme === prefs.theme));
     $("#optCheer").checked = !!prefs.cheer;
+    $("#optNotify").checked = prefs.notify !== false;
     $("#acct").textContent = email || "로그인 안 됨";
     const w = await desk.get();
     $("#optPin").checked = w.pinned;
@@ -531,6 +867,7 @@
   $("#optPin").addEventListener("change", (e) => { desk.pin(e.target.checked); $("#pinBtn").classList.toggle("on", e.target.checked); });
   $("#optAuto").addEventListener("change", (e) => desk.autostart(e.target.checked));
   $("#optCheer").addEventListener("change", (e) => { prefs.cheer = e.target.checked; savePrefs(); drawHeader(); });
+  $("#optNotify").addEventListener("change", (e) => { prefs.notify = e.target.checked; savePrefs(); if (e.target.checked) notify("알림을 켰어요", "할 일 시간이 되면 이렇게 알려 줄게요"); });
   $("#openPlanner").onclick = () => desk.open(CFG.app);
   $("#logout").onclick = async () => {
     if (Object.keys(outbox).length) await flush();
@@ -611,5 +948,5 @@
   window.addEventListener("offline", updateStatus);
   // the clock moves: D-day, "n분 남음" and the day change
   let lastDay = today();
-  setInterval(() => { if (today() !== lastDay) { lastDay = today(); sel = null; } if (uid) { drawChips(); drawHeader(); if (curTab() === "dday") drawDday(); } updateStatus(); }, 30000);
+  setInterval(() => { if (today() !== lastDay) { lastDay = today(); sel = null; } if (uid) { drawChips(); drawHeader(); drawClasses(); if (!document.activeElement || !document.activeElement.closest(".task.editing")) drawRoutines(); if (curTab() === "dday") drawDday(); } updateStatus(); }, 30000);
 })();

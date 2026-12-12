@@ -49,6 +49,10 @@
     <section class="pane" id="p-todo">
       <div class="chips" id="chips"></div>
       <input class="motto" id="motto" maxlength="40" placeholder="오늘의 한 줄 다짐" aria-label="오늘의 한 줄 다짐">
+      <div class="card timerbar" id="timerbar" hidden></div>
+      <div class="card sec" id="classes" hidden></div>
+      <div class="card sec" id="routines" hidden></div>
+      <div class="card sec" id="later" hidden></div>
       <div class="card">
         <div class="dayhead">
           <div class="dtitle"><b id="dayLabel"></b><span class="badge" id="todayBadge">오늘</span></div>
@@ -150,6 +154,7 @@
         <label class="row"><span>항상 다른 창 위에 두기</span><input type="checkbox" class="sw" id="optPin"></label>
         <label class="row"><span>Windows 켤 때 같이 열기</span><input type="checkbox" class="sw" id="optAuto"></label>
         <label class="row"><span>응원 문구 보여주기</span><input type="checkbox" class="sw" id="optCheer"></label>
+        <label class="row"><span>알림 받기 <small class="muted">할 일 시간 · 루틴 · 타이머 목표</small></span><input type="checkbox" class="sw" id="optNotify"></label>
       </div>
       <div class="card">
         <div class="dayhead"><div class="dtitle"><b>계정</b></div></div>
