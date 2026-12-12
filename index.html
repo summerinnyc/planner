@@ -414,6 +414,7 @@ body[data-section="timer"] .cats,body[data-section="diary"] .cats,body[data-sect
 .dy-add input{position:absolute;inset:0;opacity:0;cursor:pointer;font-size:16px}
 .dy-add.busy{pointer-events:none;opacity:.6}
 .en-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.en-bar[hidden]{display:none}
 .en-bar .primary{padding:6px 16px;font-size:14px}
 .en-bar .credit{font-size:11.5px;color:var(--muted);margin-left:auto}
 .en-bar .credit a{color:inherit}
@@ -3350,11 +3351,21 @@ label.linkbtn input{position:absolute;width:1px;height:1px;opacity:0;pointer-eve
     }
     return h + "</div>";
   }
+  const hasEnglish = (t) => /[A-Za-z]{2,}[^A-Za-z]+[A-Za-z]{2,}/.test(t || "");
+  // entries written in the old separate English box are joined into the one diary text (the old field is kept)
+  function mergeEnglish(d){
+    const dy = diaryOf(d);
+    if (!dy || dy.deleted || dy.enMerged || !(dy.textEn || "").trim()) return dy;
+    const text = (dy.text || "").trim() ? dy.text.replace(/\s+$/, "") + "\n\n" + dy.textEn : dy.textEn;
+    saveDiary(d, {text, enMerged: true});
+    return diaryOf(d);
+  }
   function enPanelHTML(dy){
     const chk = enChecks[diarySel];
-    const txt = (dy && dy.textEn) || "";
-    let h = promptHTML(dy, true) + '<textarea class="dy-text" data-field="diaryEn" placeholder="' + esc(pickPrompt(diarySel, true)) + '" spellcheck="true" lang="en" aria-label="영어 일기">' + esc(txt) + "</textarea>";
-    h += '<div class="en-bar"><button type="button" class="primary" data-dy="check"' + (txt.trim() ? "" : " disabled") + ">교정하기</button>" +
+    const txt = (dy && dy.text) || "";
+    if (!hasEnglish(txt) && !(dy && dy.enOriginal)) return '<div class="en-bar" hidden></div>';
+    let h = "";
+    h += '<div class="en-bar"><button type="button" class="mini always" data-dy="check"' + (hasEnglish(txt) ? "" : " disabled") + ">영어 교정</button>" +
       (chk && chk.matches.length > 1 ? '<button type="button" class="mini always" data-dy="apply-all">모두 고치기</button>' : "") +
       (dy && dy.enOriginal ? '<button type="button" class="mini always" data-dy="toggle-orig">처음 쓴 글</button>' : "") +
       '<span class="credit">교정: <a href="https://languagetool.org" target="_blank" rel="noopener">LanguageTool</a></span></div>';
@@ -3376,17 +3387,15 @@ label.linkbtn input{position:absolute;width:1px;height:1px;opacity:0;pointer-eve
     return h;
   }
   function diaryHTML(){
-    const d = diarySel, dy = diaryOf(d);
+    const d = diarySel, dy = mergeEnglish(d);
     const dt = parse(d), diff = diffDays(d, today());
     const photos = (dy && dy.photos) || [];
     let h = '<div class="dy-wrap">' + moodCalHTML();
     h += '<div class="dy-entry" data-id="dy-' + d + '">';
     h += '<div class="dy-date"><h3>' + (dt.getMonth() + 1) + "월 " + dt.getDate() + "일 (" + WD[dt.getDay()] + ")" + '</h3><span class="tag" style="font-size:12.5px;color:var(--muted)">' + (diff === 0 ? "오늘" : diff === -1 ? "어제" : (-diff) + "일 전") + "</span></div>";
     h += '<div class="moods' + (dy && dy.mood ? " picked" : "") + '" role="group" aria-label="오늘 기분">' + MOODS.map((m) => '<button type="button" class="mood" data-dy="mood" data-mood="' + m.k + '" style="--mood:' + m.color + '" aria-pressed="' + !!(dy && dy.mood === m.k) + '">' + moodSVG(m.k) + "<span>" + m.name + "</span></button>").join("") + "</div>";
-    h += '<div class="dy-tabs" role="group" aria-label="일기 종류"><button type="button" data-dy="tab" data-tab-k="ko" aria-pressed="' + (diaryTab === "ko") + '">일기</button><button type="button" data-dy="tab" data-tab-k="en" aria-pressed="' + (diaryTab === "en") + '">English</button></div>';
-    h += diaryTab === "ko"
-      ? promptHTML(dy, false) + '<textarea class="dy-text" data-field="diaryText" placeholder="' + esc(pickPrompt(diarySel, false)) + '" aria-label="일기">' + esc((dy && dy.text) || "") + "</textarea>"
-      : enPanelHTML(dy);
+    h += promptHTML(dy, false) + '<textarea class="dy-text" data-field="diaryText" placeholder="' + esc(pickPrompt(diarySel, false)) + '" spellcheck="true" aria-label="일기">' + esc((dy && dy.text) || "") + "</textarea>";
+    h += enPanelHTML(dy);
     h += '<div class="dy-photos">' + photos.map((p, i) => '<button type="button" data-dy="photo" data-i="' + i + '" aria-label="사진 ' + (i + 1) + ' 크게 보기"><img src="' + esc(p.url) + '" alt="" loading="lazy"></button>').join("") +
       (canUpload() ? '<label class="dy-add" id="dyAdd"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg><span>사진 추가</span><input type="file" id="dyFiles" accept="image/*" multiple aria-label="사진 추가"></label>' : "") + "</div>";
     h += "</div></div>";
@@ -3403,7 +3412,7 @@ label.linkbtn input{position:absolute;width:1px;height:1px;opacity:0;pointer-eve
   function fitDiary(){ content.querySelectorAll(".dy-text").forEach((t) => growArea(t, 180)); }
   content.addEventListener("input", (e) => {
     const f = e.target.dataset && e.target.dataset.field;
-    if (f !== "diaryText" && f !== "diaryEn") return;
+    if (f !== "diaryText") return;
     growArea(e.target, 180);
     const before = diaryOf(diarySel);
     const patch = f === "diaryText" ? {text: e.target.value} : {textEn: e.target.value};
@@ -3411,11 +3420,13 @@ label.linkbtn input{position:absolute;width:1px;height:1px;opacity:0;pointer-eve
     const pk = f === "diaryText" ? "prompt" : "promptEn", fk = f === "diaryText" ? "text" : "textEn";
     if (!(before && (before[fk] || "").trim())) patch[pk] = e.target.value.trim() ? e.target.placeholder : "";
     saveDiary(diarySel, patch);
-    if (f === "diaryEn") { const btn = content.querySelector('[data-dy="check"]'); if (btn) btn.disabled = !e.target.value.trim(); }
+    const btn = content.querySelector('[data-dy="check"]');
+    if (btn) btn.disabled = !hasEnglish(e.target.value);
+    else if (hasEnglish(e.target.value) && !content.querySelector(".en-bar:not([hidden])")) { const bar = content.querySelector(".en-bar"); if (bar) bar.outerHTML = enPanelHTML(diaryOf(diarySel)); }
   });
   async function checkEnglish(){
-    const dy = diaryOf(diarySel); const text = (dy && dy.textEn) || "";
-    if (!text.trim()) return;
+    const dy = diaryOf(diarySel); const text = (dy && dy.text) || "";
+    if (!hasEnglish(text)) return;
     if (!navigator.onLine) { showToast("오프라인 상태예요"); return; }
     const btn = content.querySelector('[data-dy="check"]'); if (btn) { btn.disabled = true; btn.textContent = "확인 중…"; }
     try {
@@ -3424,6 +3435,7 @@ label.linkbtn input{position:absolute;width:1px;height:1px;opacity:0;pointer-eve
       if (!res.ok) throw new Error("http " + res.status);
       const j = await res.json();
       const matches = (j.matches || []).map((m) => ({offset: m.offset, length: m.length, msg: m.message || m.shortMessage || "", repl: m.replacements && m.replacements.length ? m.replacements[0].value : null, style: m.rule && /style|typographical/i.test(m.rule.issueType || "")}))
+        .filter((m) => !/[\u3131-\uD79D]/.test(text.substr(Math.max(0, m.offset - 1), m.length + 2)))
         .sort((a, b) => a.offset - b.offset).filter((m, i, arr) => i === 0 || m.offset >= arr[i - 1].offset + arr[i - 1].length);
       enChecks[diarySel] = {text, matches};
     } catch (err) {
@@ -3433,8 +3445,8 @@ label.linkbtn input{position:absolute;width:1px;height:1px;opacity:0;pointer-eve
   }
   function applyFix(indices){
     const dy = diaryOf(diarySel), chk = enChecks[diarySel];
-    if (!dy || !chk || chk.text !== dy.textEn) return;
-    let text = dy.textEn;
+    if (!dy || !chk || chk.text !== dy.text) return;
+    let text = dy.text;
     const sel = indices.map((i) => chk.matches[i]).filter((m) => m && m.repl != null).sort((a, b) => b.offset - a.offset);
     for (const m of sel) text = text.slice(0, m.offset) + m.repl + text.slice(m.offset + m.length);
     // shift the remaining suggestions so they still point at the right words
@@ -3446,7 +3458,7 @@ label.linkbtn input{position:absolute;width:1px;height:1px;opacity:0;pointer-eve
       for (const c of sel) if (c.offset < m.offset) delta += c.repl.length - c.length;
       rest.push(Object.assign({}, m, {offset: m.offset + delta}));
     }
-    saveDiary(diarySel, Object.assign({textEn: text}, dy.enOriginal ? {} : {enOriginal: dy.textEn}));
+    saveDiary(diarySel, Object.assign({text}, dy.enOriginal ? {} : {enOriginal: dy.text}));
     enChecks[diarySel] = {text, matches: rest};
     render();
   }
