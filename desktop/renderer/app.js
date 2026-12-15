@@ -218,7 +218,8 @@
     else if (ap === "오전" || ap === "아침" || ap === "새벽") { if (h === 12) h = 0; }
     else if (m[3] == null && h >= 1 && h <= 7) h += 12;   // "3시" means the afternoon
     const title = (raw.slice(0, m.index) + raw.slice(m.index + m[0].length)).replace(/\s+/g, " ").trim();
-    return { time: pad(h % 24) + ":" + pad(min), title: title || raw.trim() };
+    // 24:00-29:59 stay as written: "25:00" = 1 a.m. at the end of that day, like the planner
+    return { time: pad(h) + ":" + pad(min), title: title || raw.trim() };
   }
   function upcoming() {
     const t = today();
@@ -243,15 +244,14 @@
     let a = f ? '<button type="button" class="chip" data-go="dday"><small>' + esc(ddTitle(f)) + "</small><b>" + ddLabel(f.date) + "</b></button>"
       : '<button type="button" class="chip empty" data-go="dday"><small>D-day</small><b>기다리는 날 추가</b></button>';
     const t = today(), now = new Date();
-    const nowAdj = now.getHours() < dayStartH() ? String(now.getHours() + 24) + ":" + pad(now.getMinutes()) : hm(now);
-    const next = all(isTask).filter((d) => d.date === t && !d.done && d.time && sortTime(d.time) >= nowAdj).sort(cmpTask)[0];
+    // today's open to-dos, including last night's 24:00+ ones that are still ahead (e.g. 25:00 after midnight)
+    const open = buckets(t).open;
+    const next = open.filter((d) => d.time && whenTs(d) >= now.getTime()).sort((x, y) => whenTs(x) - whenTs(y))[0];
     let b;
     if (next) {
-      const [hh, mm] = next.time.split(":").map(Number);
-      const base = parse(t); base.setHours(hh + (isEarly(next.time) ? 24 : 0), mm, 0, 0);
-      b = '<div class="chip"><small>' + esc(next.time + " " + (next.title || "")) + "</small><b>" + untilText(base - now) + "</b></div>";
+      b = '<div class="chip"><small>' + esc(next.time + " " + (next.title || "")) + "</small><b>" + untilText(whenTs(next) - now.getTime()) + "</b></div>";
     } else {
-      const left = all(isTask).filter((d) => d.date === t && !d.done).length;
+      const left = open.length;
       b = '<div class="chip' + (left ? "" : " empty") + '"><small>오늘</small><b>' + (left ? "남은 일 " + left + "개" : "남은 일 없음") + "</b></div>";
     }
     $("#chips").innerHTML = a + b;
@@ -544,7 +544,7 @@
     }
     const active = !x.done && (x.timerActive || x.timerStart);
     const spent = elapsed(x);
-    const meta = dueChip(x) + (late && x.date ? '<span class="due">' + shortD(x.date) + "</span>" : "") +
+    const meta = (!x.done && tonight(x, today()) ? '<span class="due">어젯밤</span>' : "") + dueChip(x) + (late && x.date ? '<span class="due">' + shortD(x.date) + "</span>" : "") +
       (active ? '<span class="due run" data-elapsed="' + esc(x.id) + '">' + fmtDur(spent) + "</span>" : spent >= 60000 ? '<span class="due">⏱ ' + fmtMin(spent) + "</span>" : "") +
       (x.remind != null && x.time && !x.done ? '<span class="bell" title="알림 켜짐">🔔</span>' : "");
     const note = (x.note || "").trim();
